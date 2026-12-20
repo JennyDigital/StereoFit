@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.JennyDigital.StereoFit</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>StereoFit</name>
+  <summary>Bulk converter for car stereos with limited format support</summary>
+  <developer id="io.github.jennydigital">
+    <name>JennyDigital</name>
+  </developer>
+  <description>
+    <p>
+      StereoFit prepares videos and music for a car head unit that only plays
+      some formats. Drop files or folders into the left pane and review the
+      plan before anything is written.
+    </p>
+    <ul>
+      <li>Formats ticked as compatible are copied unchanged; unticked formats are converted.</li>
+      <li>The compatibility blacklist is loaded at startup and ticks can be changed and saved.</li>
+      <li>An Audio only checkbox strips the video track and saves MP3 audio.</li>
+      <li>Conversion runs locally with FFmpeg, using safe temporary files and collision-free names.</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.JennyDigital.StereoFit.desktop</launchable>
+  <url type="homepage">https://github.com/JennyDigital/StereoFit</url>
+  <provides>
+    <binary>stereofit</binary>
+  </provides>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>

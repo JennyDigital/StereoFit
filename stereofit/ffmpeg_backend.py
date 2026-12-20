@@ -447,8 +447,21 @@ class ConversionEngine:
         if not job.input_path.exists():
             raise _JobFailure("Input file no longer exists.")
 
+        # copy_file reports every chunk (1 MiB).  Forward at most a handful of
+        # updates per second so a fast copy of a huge file cannot flood the
+        # GUI event queue; the final DONE event always reports 100%.
+        last_fraction = 0.0
+        last_emit = time.monotonic()
+
         def progress(fraction: float) -> None:
-            emit(job.id, JobStatus.RUNNING, fraction, "")
+            nonlocal last_fraction, last_emit
+            if fraction >= 1.0:
+                return
+            now = time.monotonic()
+            if fraction - last_fraction >= 0.02 and now - last_emit >= 0.08:
+                last_fraction = fraction
+                last_emit = now
+                emit(job.id, JobStatus.RUNNING, fraction, "")
 
         try:
             copy_file(

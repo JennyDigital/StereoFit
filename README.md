@@ -111,6 +111,70 @@ is `~/Videos/StereoFit` when a `Videos` folder exists, otherwise
 `~/StereoFit`. Set `STEREOTFIT_CONFIG_DIR` to store settings elsewhere
 (handy for a portable install).
 
+### AppImage (Linux x86_64)
+
+For a machine without Python, Tk or FFmpeg installed, build the self-contained
+AppImage:
+
+```bash
+scripts/build_appimage.sh
+```
+
+The script produces `dist/StereoFit-0.1.0-x86_64.AppImage` (about 96 MB). Run it
+directly:
+
+```bash
+chmod +x dist/StereoFit-0.1.0-x86_64.AppImage
+./dist/StereoFit-0.1.0-x86_64.AppImage
+```
+
+If FUSE is unavailable (for example in a container), use
+`./dist/StereoFit-0.1.0-x86_64.AppImage --appimage-extract-and-run`.
+
+The AppImage bundles everything the app needs at runtime:
+
+- standalone Python 3.11.18 with Tcl/Tk 9 (relocatable python-build-standalone
+  runtime, compatible with glibc 2.17 and newer);
+- pinned `customtkinter`, `tkinterdnd2` (with only the x86_64 Linux TkDND
+  binaries kept), `Pillow`, `darkdetect` and `packaging`;
+- StereoFit itself, its blacklist, icon and license notices;
+- static `ffmpeg` 7.0.2 and `ffprobe` binaries from John Van Sickle's builds,
+  placed first on `PATH` by `AppRun` so the app uses the bundled FFmpeg;
+- `AppRun`, a desktop entry, AppStream metadata and icons for desktop
+  integration.
+
+The script downloads and SHA-256-verifies the pinned Python runtime and FFmpeg
+archive, installs the pinned Python dependencies from
+`packaging/requirements-appimage.txt`, prunes build tools and unused
+architecture files, validates the AppStream/desktop metadata (when
+`appstreamcli`/`desktop-file-validate` are installed), packages the
+AppImage, and finally checks that the resulting AppImage starts and reports
+`StereoFit 0.1.0`. Downloads are cached in `build/appimage-cache` so later
+builds are quick.
+
+Build prerequisites on an x86_64 Linux machine: `bash`, `curl`, `tar`, `xz`,
+`sha256sum`, `mksquashfs` (from `squashfs-tools`), and `appimagetool` on
+`PATH`. If `appimagetool` is not installed, the script downloads and extracts
+the official continuous build into the cache automatically. Host Python, Tk or
+FFmpeg are not needed for building. Useful options:
+
+```bash
+scripts/build_appimage.sh --clean                 # fresh staging build directory
+scripts/build_appimage.sh --compression gzip      # faster packaging, larger file
+scripts/build_appimage.sh --output /tmp/StereoFit.AppImage
+scripts/build_appimage.sh --help
+```
+
+The AppImage still relies on a few things every desktop provides: a graphical
+X11 display (Wayland works through XWayland), glibc 2.17 or newer, and the
+standard X11 client libraries (`libX11`, `libXcursor`, `libXrender`,
+`libXfixes`) used by TkDND for drag and drop. Without those X11 libraries the
+app still opens and the Add files / Add folder buttons remain available; TkDND
+is skipped with the usual "Drag & drop unavailable" chip. FUSE is only needed
+to mount the AppImage directly, not with `--appimage-extract-and-run`. Bundled
+license information is under `usr/share/doc/stereofit/` inside the image,
+including the GPLv3 notice and source information for the FFmpeg build.
+
 ## Using StereoFit
 
 1. **Add media** — drop files or folders anywhere onto the **Input files** card
@@ -316,6 +380,16 @@ The interface is tested against CustomTkinter 5.2.2 and 6.0.0. The app forces
 CustomTkinter's polygon drawing method, which avoids speckled rounded corners
 on X11/Tk 8.6.
 
+### Performance notes
+
+File rows are drawn on a single classic Tk canvas each rather than assembled
+from several CustomTkinter widgets, and the two lists update existing rows in
+place. Ticking a format, toggling Audio only or removing one file only redraws
+the rows whose content actually changed; rows are never recreated wholesale.
+Adding hundreds of files therefore takes a fraction of a second instead of
+several seconds, and file-copy progress events are throttled so large copies
+cannot flood the UI event queue.
+
 Project layout:
 
 ```
@@ -331,8 +405,14 @@ stereofit/
   models.py           Shared dataclasses and enums
   data/blacklist.json Shipped defaults loaded at startup
   assets/             Generated app icon
+packaging/
+  requirements-appimage.txt  Pinned runtime packages bundled in the AppImage
+  appimage/           AppRun, desktop entry, AppStream metadata, notices
+scripts/
+  build_appimage.sh   Builds dist/StereoFit-<version>-x86_64.AppImage
+  make_icon.py        Regenerates the icon with Pillow
 tests/                pytest suite (unit, FFmpeg integration, GUI)
-scripts/make_icon.py  Regenerates the icon with Pillow
+dist/                 Generated AppImages (ignored by git)
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines and
@@ -357,4 +437,5 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines and
 
 Roadmap ideas: selectable conversion profiles, optional folder-structure
 preservation, parallel jobs on multi-core machines, per-file format overrides,
-and a packaging workflow for standalone Windows/macOS builds.
+and standalone Windows/macOS builds (the Linux x86_64 AppImage build lives in
+`scripts/build_appimage.sh`).

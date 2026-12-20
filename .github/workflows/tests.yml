@@ -33,3 +33,23 @@ jobs:
 
       - name: Run tests
         run: xvfb-run -a python -m pytest -q
+
+  appimage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl squashfs-tools xz-utils desktop-file-utils appstream
+
+      - name: Build AppImage
+        run: scripts/build_appimage.sh --clean
+
+      - name: Upload AppImage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: StereoFit-x86_64-AppImage
+          path: dist/*.AppImage
+          if-no-files-found: error

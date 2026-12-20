@@ -1,0 +1,27 @@
+StereoFit @VERSION@ AppImage - bundled components
+Built on @DATE@
+
+StereoFit is licensed under the MIT License (see LICENSE in this directory).
+
+This AppImage bundles the following third-party components so it can run
+without a separate Python, Tk or FFmpeg installation:
+
+- Python @PYTHON_VERSION@ standalone runtime (includes Tcl/Tk 9 and SQLite/OpenSSL
+  support), Python Software Foundation License. Built by the
+  python-build-standalone project:
+  https://github.com/astral-sh/python-build-standalone
+- CustomTkinter 6.0.0, MIT License - https://github.com/TomSchimansky/CustomTkinter
+- darkdetect 0.8.0, BSD 3-Clause License
+- packaging 26.3, Apache-2.0 or BSD-2-Clause License
+- tkinterdnd2 0.7.0 and TkDND 2.10.3, MIT License (see bundled dist-info)
+- Pillow 11.3.0, HPND License - https://python-pillow.org
+- FFmpeg @FFMPEG_VERSION@ static build, GNU General Public License version 3.
+  The build was obtained from https://johnvansickle.com/ffmpeg/ where the
+  corresponding source code and build information are available. See
+  ffmpeg-GPLv3.txt and ffmpeg-readme.txt in this directory.
+
+License files for the Python packages are included alongside their metadata in
+usr/python/lib/python3.11/site-packages/*.dist-info.
+
+The AppImage runtime (the small loader prepended to the SquashFS image) comes
+from the AppImage project, https://github.com/AppImage.

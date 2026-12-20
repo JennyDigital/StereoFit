@@ -49,6 +49,10 @@ welcome.
   main thread through the queue used by `StereoFitApp`.
 - New user-facing text should stay in plain English and avoid emoji, which do
   not render consistently in Tk across platforms.
+- File rows are canvas-drawn on purpose for speed. Keep them as one canvas per
+  row, update existing rows in place in `_rebuild_rows()` instead of recreating
+  the lists, and avoid adding heavy CustomTkinter widgets inside rows or
+  progress callbacks that emit per chunk without throttling.
 - Follow the existing style (type hints, `from __future__ import annotations`,
   small functions, docstrings on public helpers). We target Python 3.9, so
   avoid syntax newer than 3.9 in runtime code.
@@ -64,6 +68,32 @@ welcome.
   parameters.
 - Regenerate `stereofit/assets/icon.png` and `icon.ico` with
   `python scripts/make_icon.py` after editing the icon script.
+
+## Building and testing the AppImage
+
+The Linux x86_64 AppImage is built by `scripts/build_appimage.sh`; see the
+[README](README.md#appimage-linux-x86_64) for prerequisites and options. The
+build needs no host Python, Tk or FFmpeg: it downloads a pinned standalone
+Python runtime and static FFmpeg build into `build/appimage-cache`, installs the
+packages pinned in `packaging/requirements-appimage.txt`, stages the AppDir in
+`build/appimage`, and writes `dist/StereoFit-<version>-x86_64.AppImage`.
+
+When changing packaging:
+
+- Keep the Python, FFmpeg and dependency versions pinned, and update the
+  matching SHA-256 checksums in `scripts/build_appimage.sh` together with
+  `packaging/appimage/NOTICE.txt.in`.
+- `packaging/appimage/AppRun` is POSIX `sh` and must keep working when the
+  AppImage is mounted at an arbitrary path or extracted into a directory with
+  spaces. It puts `usr/bin` (bundled FFmpeg) first on `PATH`, unsets host Python
+  variables, and points Tcl/Tk at the bundled script libraries.
+- Run the script and test the resulting file, both directly and with
+  `--appimage-extract-and-run`, on a machine without Python/FFmpeg if you can.
+  Check that the footer chip reports the bundled FFmpeg version and that a
+  small conversion plus Audio only mode produce valid outputs.
+- Packaging templates live in `packaging/appimage/`; the AppStream component id
+  `io.github.JennyDigital.StereoFit` must stay in sync with the generated
+  desktop file name.
 
 ## Reporting bugs
 

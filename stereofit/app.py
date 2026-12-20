@@ -25,6 +25,11 @@ try:
 except Exception:  # pragma: no cover - future CustomTkinter layout change
     pass
 
+try:
+    from customtkinter.windows.widgets.scaling.scaling_tracker import ScalingTracker
+except Exception:  # pragma: no cover - future CustomTkinter layout change
+    ScalingTracker = None  # type: ignore[assignment]
+
 from . import __version__, theme
 from .compatibility import BlacklistError, CompatibilityRules
 from .ffmpeg_backend import (
@@ -52,6 +57,7 @@ from .ui import (
     InputRow,
     OutputRow,
     Pill,
+    RowFonts,
     ellipsize_end,
     make_card,
     make_scroll_list,
@@ -218,6 +224,15 @@ class StereoFitApp(_AppRoot):
         self._configure_geometry()
 
         self.fonts = Fonts(theme.pick_font_family(self))
+        # Canvas-drawn rows scale themselves to match CustomTkinter's widget
+        # scaling (for example 1.25 on a 125% Windows display).
+        self._ui_scale = 1.0
+        if ScalingTracker is not None:
+            try:
+                self._ui_scale = max(0.5, float(ScalingTracker.get_widget_scaling(self)))
+            except Exception:
+                self._ui_scale = 1.0
+        self.row_fonts = RowFonts(self.fonts.family, self._ui_scale)
         self._logo_source: Optional[Image.Image] = None
         self._logo_image: Optional[ctk.CTkImage] = None
         self._window_icon: Any = None
@@ -795,21 +810,22 @@ class StereoFitApp(_AppRoot):
         Called when rows are (re)built, which happens after files are added to
         an already-sized window.  The fallback is the default full-HD layout.
         """
+        scale = self._ui_scale
         input_width = self.input_card.winfo_width()
         output_width = self.output_card.winfo_width()
         if input_width <= 1:
-            input_width = 506
+            input_width = int(506 * scale)
         if output_width <= 1:
-            output_width = 506
+            output_width = int(506 * scale)
         # Reserve room for the format badge, action/status pill, remove button,
         # scrollbar and paddings before measuring the text column.
-        input_px = max(112, int(input_width) - 250)
-        output_px = max(112, int(output_width) - 228)
+        input_px = max(int(112 * scale), int(input_width) - int(250 * scale))
+        output_px = max(int(112 * scale), int(output_width) - int(228 * scale))
         return (
-            max(16, int(input_px / 7.0)),
-            max(22, int(input_px / 5.2)),
-            max(16, int(output_px / 7.0)),
-            max(22, int(output_px / 5.2)),
+            max(16, int(input_px / (7.0 * scale))),
+            max(22, int(input_px / (5.2 * scale))),
+            max(16, int(output_px / (7.0 * scale))),
+            max(22, int(output_px / (5.2 * scale))),
         )
 
     def _on_card_resize(self, _event: Any = None) -> None:
@@ -843,38 +859,21 @@ class StereoFitApp(_AppRoot):
                 pass
 
     def _rebuild_rows(self) -> None:
-        for child in list(self.input_scroll.winfo_children()):
-            child.destroy()
-        for child in list(self.output_scroll.winfo_children()):
-            child.destroy()
-        self._input_rows = []
-        self._output_rows = {}
+        """Bring the two row lists in sync with ``self._jobs`` in place.
+
+        Existing rows are rebound to the new plan and only redrawn when their
+        displayed content changes.  Rows are created only for newly added
+        files and destroyed only when files leave the queue.  This keeps
+        ticking a compatibility box, toggling Audio only or removing one file
+        instant even with hundreds of rows.
+        """
         in_name, in_sub, out_name, out_sub = self._row_text_limits()
         self._last_text_limits = (in_name, in_sub, out_name, out_sub)
+        jobs = self._jobs
+        has_jobs = bool(jobs)
 
-        for job in self._jobs:
-            input_row = InputRow(
-                self.input_scroll,
-                job,
-                self.fonts,
-                on_remove=self._remove_input,
-                name_limit=in_name,
-                sub_limit=in_sub,
-            )
-            input_row.pack(fill="x", padx=(2, 6), pady=(0, 6))
-            self._input_rows.append(input_row)
-
-            output_row = OutputRow(
-                self.output_scroll,
-                job,
-                self.fonts,
-                name_limit=out_name,
-                sub_limit=out_sub,
-            )
-            output_row.pack(fill="x", padx=(2, 6), pady=(0, 6))
-            self._output_rows[job.id] = output_row
-
-        has_jobs = bool(self._jobs)
+        # Show the scroll lists before creating rows so new canvases lay out
+        # once instead of being drawn hidden and then re-drawn when shown.
         if has_jobs:
             self.input_empty.grid_remove()
             self.input_scroll.grid()
@@ -885,8 +884,57 @@ class StereoFitApp(_AppRoot):
             self.input_empty.grid()
             self.output_scroll.grid_remove()
             self.output_empty.grid()
-        self._scroll_to_top(self.input_scroll)
-        self._scroll_to_top(self.output_scroll)
+
+        # ---- input rows (reused by position) ----
+        for index, job in enumerate(jobs):
+            if index < len(self._input_rows):
+                self._input_rows[index].update_job(job, in_name, in_sub)
+            else:
+                row = InputRow(
+                    self.input_scroll,
+                    job,
+                    self.row_fonts,
+                    on_remove=self._remove_input,
+                    name_limit=in_name,
+                    sub_limit=in_sub,
+                    scale=self._ui_scale,
+                )
+                row.pack(fill="x", padx=(2, 6), pady=(0, 6))
+                self._input_rows.append(row)
+        if len(self._input_rows) > len(jobs):
+            for row in self._input_rows[len(jobs):]:
+                row.destroy()
+            del self._input_rows[len(jobs):]
+
+        # ---- output rows (reused by position, re-keyed by new job id) ----
+        existing_output_rows = list(self._output_rows.values())
+        new_output_rows: Dict[int, OutputRow] = {}
+        for index, job in enumerate(jobs):
+            if index < len(existing_output_rows):
+                row = existing_output_rows[index]
+                row.update_job(
+                    job,
+                    JobStatus.PENDING,
+                    0.0,
+                    "",
+                    out_name,
+                    out_sub,
+                )
+            else:
+                row = OutputRow(
+                    self.output_scroll,
+                    job,
+                    self.row_fonts,
+                    name_limit=out_name,
+                    sub_limit=out_sub,
+                    scale=self._ui_scale,
+                )
+                row.pack(fill="x", padx=(2, 6), pady=(0, 6))
+            new_output_rows[job.id] = row
+        for row in existing_output_rows[len(jobs):]:
+            row.destroy()
+        self._output_rows = new_output_rows
+
         if self._busy:
             for row in self._input_rows:
                 row.set_busy(True)
@@ -1027,8 +1075,14 @@ class StereoFitApp(_AppRoot):
             self._set_status(message, theme.AMBER if result.messages else theme.MUTED)
             return
 
+        had_jobs = bool(self._jobs)
         self._inputs.extend(new_items)
         self._refresh_plan(reset_status=True)
+        if not had_jobs:
+            # Rows are reused in place on later changes, so only jump to the
+            # top when the lists appear for the first time.
+            self._scroll_to_top(self.input_scroll)
+            self._scroll_to_top(self.output_scroll)
 
         added = len(new_items)
         parts = [f"Added {added} media file{'s' if added != 1 else ''}."]
@@ -1286,22 +1340,16 @@ class StereoFitApp(_AppRoot):
         if not self._jobs:
             return
 
-        # Always start from a fresh, collision-free plan with pending rows.
-        self._jobs = plan_jobs(
-            self._inputs,
-            self._rules,
-            self._prefs.compatible_video,
-            self._prefs.compatible_audio,
-            self._prefs.audio_only,
-            self._prefs.output_dir,
-        )
-        self._job_by_id = {job.id: job for job in self._jobs}
+        # The plan is refreshed whenever inputs, ticks, Audio only or the
+        # output folder change, so the existing rows already match it.  Reset
+        # each job and status in place instead of rebuilding the lists.
         for job in self._jobs:
             job.reset()
             row = self._output_rows.get(job.id)
             if row is not None:
                 row.set_status(JobStatus.PENDING, 0.0, "")
-        self._rebuild_rows()
+        self._scroll_to_top(self.input_scroll)
+        self._scroll_to_top(self.output_scroll)
 
         self._cancel_requested = False
         self._active_job_id = None

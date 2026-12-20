@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=StereoFit
+GenericName=Car Stereo Media Converter
+Comment=Bulk convert only the video and audio formats your car stereo cannot play
+Exec=stereofit
+Icon=stereofit
+Terminal=false
+Categories=AudioVideo;Audio;Video;
+Keywords=video;audio;converter;ffmpeg;stereo;car;mp4;mp3;
+StartupNotify=true
+X-AppImage-Version=@VERSION@

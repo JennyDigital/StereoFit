@@ -1,0 +1,24 @@
+#!/bin/sh
+# StereoFit AppImage launcher.
+#
+# The AppDir bundles a standalone Python runtime (with Tcl/Tk), the Python
+# dependencies, and static ffmpeg/ffprobe binaries under usr/.  Keep this file
+# POSIX sh so it works on minimal rescue-style systems too.
+set -eu
+
+HERE="$(dirname "$(readlink -f "$0")")"
+
+# Prefer the bundled FFmpeg tools over whatever is installed on the host.
+export PATH="$HERE/usr/bin:$PATH"
+
+# Isolate the bundled Python from host Python settings and user site-packages.
+unset PYTHONHOME PYTHONPATH
+export PYTHONNOUSERSITE=1
+export PYTHONUTF8=1
+
+# The standalone runtime is relocatable via rpath, and pointing Tcl/Tk at its
+# bundled script libraries makes it independent of host Tcl/Tk installations.
+export TCL_LIBRARY="$HERE/usr/python/lib/tcl9.0"
+export TK_LIBRARY="$HERE/usr/python/lib/tk9.0"
+
+exec "$HERE/usr/python/bin/python3.11" -m stereofit "$@"

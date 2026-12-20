@@ -280,18 +280,18 @@ def test_drop_event_populates_both_panes_and_live_plan(app_factory, tmp_path: Pa
         "song.mp3",
         "keep.mp4",
     ]
-    assert [row.action_pill.cget("text") for row in app._input_rows] == [
+    assert [row.action_text for row in app._input_rows] == [
         "CONVERT",
         "CONVERT",
         "KEEP",
     ]
-    assert app._input_rows[0].format_pill.cget("text") == "MKV"
-    assert [row.format_pill.cget("text") for row in app._output_rows.values()] == [
+    assert app._input_rows[0].format_text == "MKV"
+    assert [row.format_text for row in app._output_rows.values()] == [
         "MP4",
         "MP3",
         "MP4",
     ]
-    assert all(row.status_pill.cget("text") == "Ready" for row in app._output_rows.values())
+    assert all(row.status_text == "Ready" for row in app._output_rows.values())
     # Dropping the same files again does not duplicate them.
     app._on_drop(SimpleNamespace(data=data, action="copy"))
     app.update()
@@ -359,9 +359,9 @@ def test_ticks_reset_audio_only_remove_and_clear_wiring(app_factory, tmp_path: P
         ("voice.wav", Action.COPY, False),
     ]
     assert app.convert_button.cget("text") == "Convert 3 · Copy 2"
-    assert app._input_rows[0].action_pill.cget("text") == "AUDIO"
-    assert "video removed" in app._input_rows[0].sub_label.cget("text")
-    assert [row.format_pill.cget("text") for row in app._output_rows.values()] == [
+    assert app._input_rows[0].action_text == "AUDIO"
+    assert "video removed" in app._input_rows[0].sub_text
+    assert [row.format_text for row in app._output_rows.values()] == [
         "MP3",
         "MP3",
         "MP3",
@@ -373,7 +373,7 @@ def test_ticks_reset_audio_only_remove_and_clear_wiring(app_factory, tmp_path: P
     assert "Audio only is on" in app.status_label.cget("text")
 
     # Removing the first input through its row button re-plans the rest.
-    app._input_rows[0].remove_button.invoke()
+    app._input_rows[0].invoke_remove()
     app.update()
     assert [job.input_name for job in app._jobs] == [
         "clip.mp4",
@@ -399,6 +399,56 @@ def test_ticks_reset_audio_only_remove_and_clear_wiring(app_factory, tmp_path: P
     assert app.convert_button.cget("text") == "Convert files"
     assert app.convert_button.cget("state") == "disabled"
     assert app.clear_button.cget("state") == "disabled"
+    assert app.input_empty.grid_info() and not app.input_scroll.grid_info()
+    assert app.output_empty.grid_info() and not app.output_scroll.grid_info()
+
+
+def test_rows_update_in_place_instead_of_being_rebuilt(app_factory, tmp_path: Path) -> None:
+    app = app_factory(tools=fake_tools_available())
+    app._prefs.output_dir = tmp_path / "out"
+    app._refresh_plan()
+    folder = tmp_path / "in"
+    for name in ("a.mkv", "b.mp4", "c.flac"):
+        touch(folder / name)
+    app.add_paths([folder])
+    app.update()
+    input_paths = [str(row) for row in app._input_rows]
+    output_paths = [str(row) for row in app._output_rows.values()]
+    assert len(input_paths) == 3 and len(output_paths) == 3
+
+    # Ticking a format updates the existing row widgets, without recreating them.
+    app._compat_checks["mkv"].toggle()
+    app.update()
+    assert [str(row) for row in app._input_rows] == input_paths
+    assert [str(row) for row in app._output_rows.values()] == output_paths
+    assert [row.action_text for row in app._input_rows] == ["KEEP", "KEEP", "CONVERT"]
+    assert [row.name_text for row in app._output_rows.values()] == ["a.mkv", "b.mp4", "c.mp3"]
+    assert [row.format_text for row in app._output_rows.values()] == ["MKV", "MP4", "MP3"]
+
+    # Removing the first file rebinds the survivors in place and drops only the last row.
+    app._input_rows[0].invoke_remove()
+    app.update()
+    assert [row.job.input_name for row in app._input_rows] == ["b.mp4", "c.flac"]
+    assert [str(row) for row in app._input_rows] == input_paths[:2]
+    assert [str(row) for row in app._output_rows.values()] == output_paths[:2]
+    assert list(app._output_rows) == [1, 2]
+    assert [row.name_text for row in app._output_rows.values()] == ["b.mp4", "c.mp3"]
+    assert [row.status_text for row in app._output_rows.values()] == ["Ready", "Ready"]
+
+    # Toggling Audio only reuses the same canvases and redraws them as MP3 outputs.
+    app.audio_check.toggle()
+    app.update()
+    assert [str(row) for row in app._input_rows] == input_paths[:2]
+    assert [str(row) for row in app._output_rows.values()] == output_paths[:2]
+    assert [row.action_text for row in app._input_rows] == ["AUDIO", "CONVERT"]
+    assert [row.name_text for row in app._output_rows.values()] == ["b.mp3", "c.mp3"]
+    assert [row.format_text for row in app._output_rows.values()] == ["MP3", "MP3"]
+    assert "video removed" in app._input_rows[0].sub_text
+
+    # Removing everything destroys the rows and restores the empty states.
+    app.clear_button.invoke()
+    app.update()
+    assert app._input_rows == [] and app._output_rows == {}
     assert app.input_empty.grid_info() and not app.input_scroll.grid_info()
     assert app.output_empty.grid_info() and not app.output_scroll.grid_info()
 
@@ -446,7 +496,7 @@ def test_gui_conversion_flow_end_to_end(
     # clickable segment buttons were actually disabled too.
     assert all(button.cget("state") == "disabled" for button in app.compat_tab._buttons_dict.values())
     assert app.clear_button.cget("state") == "disabled"
-    assert all(row.remove_button.cget("state") == "disabled" for row in app._input_rows)
+    assert all(not row.remove_enabled for row in app._input_rows)
     assert app._compat_checks["mkv"].cget("state") == "disabled"
     assert app._compat_checks["mp4"].cget("state") == "disabled"
 
@@ -466,8 +516,8 @@ def test_gui_conversion_flow_end_to_end(
     assert app.progress_bar.get() == pytest.approx(1.0)
     assert all(job.status is JobStatus.DONE for job in app._jobs)
     assert all(job.progress == 1.0 for job in app._jobs)
-    assert [row.status_pill.cget("text") for row in app._output_rows.values()] == ["Done"] * 4
-    assert [row.status_pill.cget("text") for row in app._output_rows.values() if isinstance(row, OutputRow)] == [
+    assert [row.status_text for row in app._output_rows.values()] == ["Done"] * 4
+    assert [row.status_text for row in app._output_rows.values() if isinstance(row, OutputRow)] == [
         "Done"
     ] * 4
 
@@ -484,7 +534,7 @@ def test_gui_conversion_flow_end_to_end(
     assert widget_state(app.compat_tab) == "normal"
     assert all(button.cget("state") == "normal" for button in app.compat_tab._buttons_dict.values())
     assert app.clear_button.cget("state") == "normal"
-    assert all(row.remove_button.cget("state") == "normal" for row in app._input_rows)
+    assert all(row.remove_enabled for row in app._input_rows)
     assert app._compat_checks["mkv"].cget("state") == "normal"
     assert app._compat_checks["mp4"].cget("state") == "disabled"
     assert all(isinstance(row, InputRow) for row in app._input_rows)
@@ -516,7 +566,7 @@ def test_gui_audio_only_flow_writes_only_audio_outputs(
     status = app.status_label.cget("text")
     assert "1 converted" in status and "1 copied" in status
     assert all(job.status is JobStatus.DONE for job in app._jobs)
-    assert [row.status_pill.cget("text") for row in app._output_rows.values()] == ["Done", "Done"]
+    assert [row.status_text for row in app._output_rows.values()] == ["Done", "Done"]
     assert app.audio_var.get() is True
 
 
@@ -545,9 +595,9 @@ def test_gui_failure_marks_row_and_continues(
     assert [job.input_name for job in app._jobs] == ["bad.mkv", "good.avi"]
     assert app._jobs[0].status is JobStatus.FAILED
     assert app._jobs[1].status is JobStatus.DONE
-    assert app._output_rows[1].status_pill.cget("text") == "Failed"
-    assert app._output_rows[2].status_pill.cget("text") == "Done"
-    assert app._output_rows[1].sub_label.cget("text_color") == "#F87171"
+    assert app._output_rows[1].status_text == "Failed"
+    assert app._output_rows[2].status_text == "Done"
+    assert app._output_rows[1].sub_color == "#F87171"
     assert (out / "good.mp4").exists()
     assert not (out / "bad.mp4").exists()
     assert not any(p.name.startswith(".") for p in out.iterdir())
@@ -591,7 +641,7 @@ def test_gui_cancel_stops_run_and_marks_pending_jobs(
 
     assert app._jobs[0].status is JobStatus.CANCELLED
     assert app._jobs[1].status is JobStatus.CANCELLED
-    assert [row.status_pill.cget("text") for row in app._output_rows.values()] == [
+    assert [row.status_text for row in app._output_rows.values()] == [
         "Cancelled",
         "Cancelled",
     ]
@@ -609,4 +659,4 @@ def test_gui_cancel_stops_run_and_marks_pending_jobs(
     assert app.add_files_button.cget("state") == "normal"
     assert app.audio_check.cget("state") == "normal"
     assert app.clear_button.cget("state") == "normal"
-    assert all(row.remove_button.cget("state") == "normal" for row in app._input_rows)
+    assert all(row.remove_enabled for row in app._input_rows)
