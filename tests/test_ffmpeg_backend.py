@@ -23,7 +23,8 @@ from stereofit.ffmpeg_backend import (
     copy_file,
     probe_duration,
 )
-from stereofit.models import Action, JobStatus, RunSummary
+from stereofit.media import probe_media_file
+from stereofit.models import Action, Job, JobStatus, MediaKind, RunSummary
 from stereofit.planner import plan_jobs
 from stereofit.scanner import collect_inputs
 
@@ -59,10 +60,16 @@ def plan_for(
     rules: CompatibilityRules,
     inputs: List[Path],
     out: Path,
+    ffprobe: str,
     *,
     audio_only: bool = False,
 ):
+    """Scan, probe every input with real FFprobe, then build the plan."""
     scanned = collect_inputs(inputs, rules, output_dir=out)
+    for item in scanned.inputs:
+        info = probe_media_file(ffprobe, item.path)
+        item.info = info if info.readable else None
+        item.analyzed = True
     return plan_jobs(
         scanned.inputs,
         rules,
@@ -70,6 +77,32 @@ def plan_for(
         rules.default_audio_compatible,
         audio_only,
         out,
+    )
+
+
+def fake_copy_job(source: Path, destination: Path, *, in_place: bool = False) -> Job:
+    return Job(
+        id=1,
+        input_path=source,
+        output_path=destination,
+        action=Action.COPY,
+        media_kind=MediaKind.VIDEO,
+        input_ext=source.suffix.lstrip("."),
+        output_ext=source.suffix.lstrip("."),
+        in_place=in_place,
+    )
+
+
+def fake_convert_job(source: Path, destination: Path) -> Job:
+    return Job(
+        id=1,
+        input_path=source,
+        output_path=destination,
+        action=Action.CONVERT_VIDEO,
+        media_kind=MediaKind.VIDEO,
+        input_ext=source.suffix.lstrip("."),
+        output_ext="mp4",
+        media_duration=1.0,
     )
 
 
@@ -165,15 +198,30 @@ def test_copy_file_cancel_removes_partial_file(tmp_path: Path) -> None:
     assert hidden_files(tmp_path) == []
 
 
-def test_engine_with_fake_tools_fails_missing_input_without_spawning(tmp_path: Path, rules) -> None:
+def test_engine_rejects_jobs_that_are_still_being_analyzed(rules) -> None:
+    job = Job(
+        id=1,
+        input_path=Path("/in/clip.mp4"),
+        output_path=Path("/out/clip.mp4"),
+        action=Action.ANALYZE,
+        media_kind=MediaKind.VIDEO,
+        input_ext="mp4",
+        output_ext="mp4",
+    )
+    engine = ConversionEngine(FFmpegTools(ffmpeg="ffmpeg", ffprobe="ffprobe", version="test"))
+    with pytest.raises(ConversionSetupError, match="still being analyzed"):
+        engine.run([job])
+
+
+def test_engine_with_fake_tools_fails_missing_input_without_spawning(tmp_path: Path) -> None:
     source = tmp_path / "gone.mkv"
     source.write_bytes(b"not really there")
     out = tmp_path / "out"
-    jobs = plan_for(rules, [source], out)
+    job = fake_convert_job(source, out / "gone.mp4")
     source.unlink()
     engine = ConversionEngine(FFmpegTools(ffmpeg="ffmpeg", ffprobe="ffprobe", version="test"))
     events = []
-    summary = engine.run(jobs, on_job=lambda *event: events.append(event))
+    summary = engine.run([job], on_job=lambda *event: events.append(event))
     assert summary.failed == 1 and summary.converted == 0
     assert summary.failures[0][0] == "gone.mkv"
     assert "no longer exists" in summary.failures[0][1]
@@ -181,16 +229,16 @@ def test_engine_with_fake_tools_fails_missing_input_without_spawning(tmp_path: P
     assert not out.exists() or visible_files(out) == []
 
 
-def test_engine_in_place_copy_needs_no_tools_or_copy(tmp_path: Path, rules) -> None:
+def test_engine_in_place_copy_needs_no_tools_or_copy(tmp_path: Path) -> None:
     out = tmp_path / "out"
     out.mkdir()
     clip = out / "clip.mp4"
     clip.write_bytes(b"already here")
     before = clip.stat().st_mtime_ns
-    jobs = plan_for(rules, [clip], out)
+    job = fake_copy_job(clip, clip, in_place=True)
     engine = ConversionEngine(FFmpegTools(ffmpeg="ffmpeg", ffprobe="ffprobe", version="test"))
     events = []
-    summary = engine.run(jobs, on_job=lambda *event: events.append(event))
+    summary = engine.run([job], on_job=lambda *event: events.append(event))
     assert summary.already_present == 1
     assert summary.copied == 0 and summary.converted == 0 and summary.failed == 0
     assert clip.read_bytes() == b"already here"
@@ -198,6 +246,22 @@ def test_engine_in_place_copy_needs_no_tools_or_copy(tmp_path: Path, rules) -> N
     assert events[0][1] is JobStatus.RUNNING
     assert events[-1][1] is JobStatus.DONE
     assert "Already" in events[-1][3]
+
+
+def test_copy_progress_events_are_throttled(tmp_path: Path) -> None:
+    source = tmp_path / "big.mp4"
+    source.write_bytes(b"\0" * (24 * 1024 * 1024))
+    out = tmp_path / "out"
+    job = fake_copy_job(source, out / "big.mp4")
+    engine = ConversionEngine(FFmpegTools(ffmpeg="ffmpeg", ffprobe="ffprobe", version="test"))
+    events = []
+    summary = engine.run([job], on_job=lambda *event: events.append(event))
+    assert summary.copied == 1 and summary.failed == 0
+    assert (out / "big.mp4").read_bytes() == source.read_bytes()
+    # Without throttling a 24 MiB copy emitted one event per MiB (24+ events).
+    assert len(events) <= 6, events
+    assert events[0][1] is JobStatus.RUNNING
+    assert events[-1][1] is JobStatus.DONE and events[-1][2] == 1.0
 
 
 # --------------------------------------------------------------- integration
@@ -208,43 +272,89 @@ def test_engine_converts_only_incompatible_formats(
     clip = media_factory.video(src / "Trip" / "clip.mp4", duration=0.8)
     # Spaces and non-ASCII names must survive scanning, copying and FFmpeg.
     movie = media_factory.video(src / "Trip" / "vidéo été.mkv", duration=0.8)
+    # These two are MP4s (ticked container) with unticked encodings inside:
+    # MPEG-4 Part 2 video, and AC-3 audio respectively.  Both must be converted.
+    mpeg4_film = media_factory.video(
+        src / "Trip" / "mpeg4film.mp4",
+        duration=0.8,
+        vcodec="mpeg4",
+        acodec="aac",
+        sample_rate=48000,
+        channels=2,
+    )
+    ac3_film = media_factory.video(
+        src / "Trip" / "ac3film.mp4",
+        duration=0.8,
+        vcodec="libx264",
+        acodec="ac3",
+        sample_rate=48000,
+        channels=2,
+    )
     song = media_factory.audio(src / "Music" / "song.flac")
     tune = media_factory.audio(src / "Music" / "tune.mp3")
+    voice = media_factory.audio(src / "Music" / "voice.wav")
     out = tmp_path / "out"
+    ffprobe = ffmpeg_tools.ffprobe or "ffprobe"
 
-    jobs = plan_for(rules, [clip, movie, song, tune], out)
-    assert [(job.output_name, job.action) for job in jobs] == [
-        ("clip.mp4", Action.COPY),
-        ("vidéo été.mp4", Action.CONVERT_VIDEO),
-        ("song.mp3", Action.CONVERT_AUDIO),
-        ("tune.mp3", Action.COPY),
+    # Sanity-check the fixtures: FFprobe really sees the differing encodings.
+    assert probe_media_file(ffprobe, clip).video.codec_group == "h264"
+    assert probe_media_file(ffprobe, mpeg4_film).video.codec_group == "mpeg4"
+    assert probe_media_file(ffprobe, mpeg4_film).audio.codec_group == "aac"
+    assert probe_media_file(ffprobe, ac3_film).video.codec_group == "h264"
+    assert probe_media_file(ffprobe, ac3_film).audio.codec_group == "ac3"
+
+    ordered_inputs = [clip, movie, mpeg4_film, ac3_film, song, tune, voice]
+    jobs = plan_for(rules, ordered_inputs, out, ffprobe)
+    assert [(job.output_name, job.action, job.reason) for job in jobs] == [
+        ("clip.mp4", Action.COPY, ""),
+        ("vidéo été.mp4", Action.CONVERT_VIDEO, "MKV unticked"),
+        ("mpeg4film.mp4", Action.CONVERT_VIDEO, "MPEG-4 unticked"),
+        ("ac3film.mp4", Action.CONVERT_VIDEO, "AC-3 unticked"),
+        ("song.mp3", Action.CONVERT_AUDIO, "FLAC unticked"),
+        ("tune.mp3", Action.COPY, ""),
+        ("voice.wav", Action.COPY, ""),
     ]
+    assert all(job.media_duration == pytest.approx(0.8, abs=0.2) for job in jobs if job.input_ext != "wav")
 
     events: List[Tuple] = []
     engine = ConversionEngine(ffmpeg_tools)
     summary = engine.run(jobs, on_job=lambda *event: events.append(event))
 
-    assert summary.total == 4
-    assert summary.converted == 2
-    assert summary.copied == 2
+    assert summary.total == 7
+    assert summary.converted == 4
+    assert summary.copied == 3
     assert summary.failed == 0
     assert summary.cancelled is False
-    assert summary.completed == 4
+    assert summary.completed == 7
     assert summary.failures == []
     assert summary.elapsed >= 0
-    assert visible_files(out) == ["clip.mp4", "song.mp3", "tune.mp3", "vidéo été.mp4"]
+    assert visible_files(out) == [
+        "ac3film.mp4",
+        "clip.mp4",
+        "mpeg4film.mp4",
+        "song.mp3",
+        "tune.mp3",
+        "vidéo été.mp4",
+        "voice.wav",
+    ]
     assert hidden_files(out) == []
 
     # Compatible files are byte-for-byte copies, never re-encoded.
     assert sha256(out / "clip.mp4") == sha256(clip)
     assert sha256(out / "tune.mp3") == sha256(tune)
+    assert sha256(out / "voice.wav") == sha256(voice)
     # Sources are never modified.
     assert sha256(clip) == sha256(src / "Trip" / "clip.mp4")
+    assert probe_media_file(ffprobe, mpeg4_film).video.codec_group == "mpeg4"
+    assert probe_media_file(ffprobe, out / "mpeg4film.mp4").video.codec_group == "h264"
+    assert probe_media_file(ffprobe, out / "ac3film.mp4").audio.codec_group == "aac"
+    assert probe_media_file(ffprobe, out / "clip.mp4").video.codec_group == "h264"
+
     converted_video = out / "vidéo été.mp4"
     assert probe_duration(ffmpeg_tools.ffprobe, converted_video) == pytest.approx(0.8, abs=0.2)
 
     # Converted video: MP4 container, H.264 Baseline 4:2:0, AAC-LC 48 kHz stereo.
-    video_info = probe_json(ffmpeg_tools.ffprobe or "ffprobe", converted_video)
+    video_info = probe_json(ffprobe, converted_video)
     streams = {stream["codec_type"]: stream for stream in video_info["streams"]}
     assert "mp4" in video_info["format"]["format_name"]
     assert streams["video"]["codec_name"] == "h264"
@@ -258,7 +368,7 @@ def test_engine_converts_only_incompatible_formats(
     assert len(video_info["streams"]) == 2  # subtitles/data streams are not copied
 
     # Converted audio: MP3 only, no video track.
-    audio_info = probe_json(ffmpeg_tools.ffprobe or "ffprobe", out / "song.mp3")
+    audio_info = probe_json(ffprobe, out / "song.mp3")
     assert len(audio_info["streams"]) == 1
     audio_stream = audio_info["streams"][0]
     assert audio_stream["codec_type"] == "audio"
@@ -270,7 +380,7 @@ def test_engine_converts_only_incompatible_formats(
     by_job: dict = {}
     for job_id, status, progress, _message in events:
         by_job.setdefault(job_id, []).append((status, progress))
-    assert set(by_job) == {1, 2, 3, 4}
+    assert set(by_job) == {1, 2, 3, 4, 5, 6, 7}
     for states in by_job.values():
         assert states[0][0] is JobStatus.RUNNING
         assert states[-1][0] is JobStatus.DONE
@@ -286,7 +396,9 @@ def test_engine_audio_only_strips_video_even_for_ticked_mp4(
     tune = media_factory.audio(src / "tune.mp3")
     out = tmp_path / "audio_out"
 
-    jobs = plan_for(rules, [clip, tune], out, audio_only=True)
+    jobs = plan_for(
+        rules, [clip, tune], out, ffmpeg_tools.ffprobe or "ffprobe", audio_only=True
+    )
     assert [(job.output_name, job.action) for job in jobs] == [
         ("clip.mp3", Action.CONVERT_AUDIO),
         ("tune.mp3", Action.COPY),
@@ -320,7 +432,7 @@ def test_engine_caps_resolution_and_frame_rate(
         src / "tall.mkv", duration=0.4, width=1080, height=1920, fps=24, with_audio=False
     )
     out = tmp_path / "out"
-    jobs = plan_for(rules, [landscape, portrait], out)
+    jobs = plan_for(rules, [landscape, portrait], out, ffmpeg_tools.ffprobe or "ffprobe")
     summary = ConversionEngine(ffmpeg_tools).run(jobs)
     assert summary.converted == 2 and summary.failed == 0
 
@@ -350,7 +462,7 @@ def test_engine_failure_does_not_stop_batch_and_keeps_previous_output(
     out.mkdir()
     (out / "bad.mp4").write_bytes(b"previous good output")
 
-    jobs = plan_for(rules, [bad, good], out)
+    jobs = plan_for(rules, [bad, good], out, ffmpeg_tools.ffprobe or "ffprobe")
     events: List[Tuple] = []
     summary = ConversionEngine(ffmpeg_tools).run(jobs, on_job=lambda *event: events.append(event))
 
@@ -377,7 +489,7 @@ def test_engine_cancellation_terminates_ffmpeg_and_cleans_up(
         src / "long.mkv", duration=6.0, width=1280, height=720, fps=30, preset="ultrafast"
     )
     out = tmp_path / "out"
-    jobs = plan_for(rules, [long_video], out)
+    jobs = plan_for(rules, [long_video], out, ffmpeg_tools.ffprobe or "ffprobe")
 
     started = threading.Event()
     engine = ConversionEngine(ffmpeg_tools)

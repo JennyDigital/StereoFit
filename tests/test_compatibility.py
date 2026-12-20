@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from stereofit.codecs import known_codec_ids, required_codecs
 from stereofit.compatibility import (
     BlacklistError,
     CompatibilityRules,
@@ -22,6 +23,10 @@ def base_blacklist(**overrides):
         "incompatible_video": ["mkv"],
         "audio_formats": ["mp3", "flac"],
         "incompatible_audio": ["flac"],
+        "video_codecs": ["h264", "hevc"],
+        "incompatible_video_codecs": ["hevc"],
+        "audio_codecs": ["aac", "mp3", "pcm", "flac"],
+        "incompatible_audio_codecs": ["flac"],
     }
     data.update(overrides)
     return data
@@ -38,18 +43,39 @@ def test_bundled_blacklist_is_loaded_from_package() -> None:
     assert rules.audio_formats[0] == "mp3"
     assert rules.target_video == "mp4"
     assert rules.target_audio == "mp3"
-    # Everything listed in the blacklist defaults to unticked.
+    # Everything listed in the format blacklists defaults to unticked.
     assert rules.incompatible_video == frozenset(data["incompatible_video"])
     assert rules.incompatible_audio == frozenset(data["incompatible_audio"])
     assert "mkv" in rules.incompatible_video
     assert "avi" in rules.incompatible_video
     assert "flac" in rules.incompatible_audio
-    # Formats absent from the blacklist start ticked.
+    # Formats absent from the format blacklists start ticked.
     assert rules.default_video_compatible == frozenset({"mp4"})
     assert rules.default_audio_compatible == frozenset({"mp3", "wav"})
     assert "mp4" not in rules.incompatible_video
     assert "mp3" not in rules.incompatible_audio
-    assert rules.blacklisted_count() == 42
+
+    # Codec blacklists are loaded as well.
+    assert rules.video_codecs[0] == "h264"
+    assert rules.audio_codecs[:3] == ("aac", "mp3", "pcm")
+    assert rules.incompatible_video_codecs == frozenset(data["incompatible_video_codecs"])
+    assert rules.incompatible_audio_codecs == frozenset(data["incompatible_audio_codecs"])
+    assert "h264" not in rules.incompatible_video_codecs
+    assert {"aac", "mp3"}.isdisjoint(rules.incompatible_audio_codecs)
+    assert "pcm" not in rules.incompatible_audio_codecs
+    assert "hevc" in rules.incompatible_video_codecs
+    assert "ac3" in rules.incompatible_audio_codecs
+    # Only H.264 passes video encoding checks by default; AAC, MP3 and PCM
+    # (needed for MP4 and WAV pass-through) pass audio checks.
+    assert rules.default_video_codecs_compatible == frozenset({"h264"})
+    assert rules.default_audio_codecs_compatible == frozenset({"aac", "mp3", "pcm"})
+
+    # 42 formats + 12 video codecs + 10 audio codecs start unticked.
+    assert len(rules.video_codecs) == 13
+    assert len(rules.audio_codecs) == 13
+    assert len(rules.incompatible_video_codecs) == 12
+    assert len(rules.incompatible_audio_codecs) == 10
+    assert rules.blacklisted_count() == 64
     assert rules.source == str(path)
     assert len(rules.fingerprint) == 64
 
@@ -62,6 +88,10 @@ def test_from_dict_normalises_entries_and_adds_missing_formats() -> None:
             incompatible_video=["AVI", "mkv", "mkv"],
             audio_formats=["FLAC", "mp3"],
             incompatible_audio=[".FLAC"],
+            video_codecs=["HEVC", "h264", "hevc"],
+            incompatible_video_codecs=["HEVC", "MPEG4"],
+            audio_codecs=["FLAC", "AAC", "MP3"],
+            incompatible_audio_codecs=[" FLAC ", "flac"],
         )
     )
     assert rules.target_video == "mp4"
@@ -73,19 +103,58 @@ def test_from_dict_normalises_entries_and_adds_missing_formats() -> None:
     assert "avi" in rules.incompatible_video
     assert rules.default_video_compatible == frozenset({"mp4"})
     assert rules.default_audio_compatible == frozenset({"mp3"})
+    # Codec ids are normalised; blacklisted and required ids join the known list.
+    assert rules.video_codecs[:2] == ("hevc", "h264")
+    assert "mpeg4" in rules.video_codecs
+    assert "mpeg4" in rules.incompatible_video_codecs
+    assert rules.audio_codecs[:2] == ("flac", "aac")
+    assert "mp3" in rules.audio_codecs
+    assert "pcm" not in rules.audio_codecs  # was not listed, blacklisted or required
+    assert rules.incompatible_audio_codecs == frozenset({"flac"})
+    assert rules.default_video_codecs_compatible == frozenset({"h264"})
+    assert rules.default_audio_codecs_compatible == frozenset({"aac", "mp3"})
 
 
-def test_target_is_always_compatible_even_if_blacklisted() -> None:
+def test_codec_lists_default_when_missing_from_direct_construction() -> None:
+    rules = CompatibilityRules(
+        video_formats=("mp4", "mkv"),
+        incompatible_video=frozenset({"mkv"}),
+        audio_formats=("mp3", "flac"),
+        incompatible_audio=frozenset({"flac"}),
+    )
+    assert rules.video_codecs == known_codec_ids(MediaKind.VIDEO)
+    assert rules.audio_codecs == known_codec_ids(MediaKind.AUDIO)
+    assert rules.incompatible_video_codecs == frozenset()
+    assert rules.incompatible_audio_codecs == frozenset()
+    assert rules.required_codecs_for(MediaKind.VIDEO) == frozenset(required_codecs(MediaKind.VIDEO))
+
+
+def test_target_and_required_codecs_are_always_compatible() -> None:
     rules = CompatibilityRules.from_dict(
-        base_blacklist(incompatible_video=["mp4", "mkv"], incompatible_audio=["mp3"])
+        base_blacklist(
+            incompatible_video=["mp4", "mkv"],
+            incompatible_audio=["mp3"],
+            incompatible_video_codecs=["h264", "hevc"],
+            incompatible_audio_codecs=["aac", "mp3", "flac"],
+        )
     )
     assert "mp4" not in rules.incompatible_video
     assert "mp3" not in rules.incompatible_audio
+    assert "h264" not in rules.incompatible_video_codecs
+    assert "aac" not in rules.incompatible_audio_codecs
+    assert "mp3" not in rules.incompatible_audio_codecs
     assert "mp4" in rules.default_video_compatible
     assert "mp3" in rules.default_audio_compatible
+    assert "h264" in rules.default_video_codecs_compatible
+    assert {"aac", "mp3"} <= rules.default_audio_codecs_compatible
+    assert rules.is_required_codec(MediaKind.VIDEO, "h264")
+    assert not rules.is_required_codec(MediaKind.VIDEO, "hevc")
+    assert rules.is_required_codec(MediaKind.AUDIO, "aac")
+    assert rules.is_required_codec(MediaKind.AUDIO, "mp3")
+    assert not rules.is_required_codec(MediaKind.AUDIO, "pcm")
 
 
-def test_kind_for_extension() -> None:
+def test_kind_and_codec_queries() -> None:
     rules = CompatibilityRules.from_dict(base_blacklist())
     assert rules.kind_for("mkv") is MediaKind.VIDEO
     assert rules.kind_for(".FLAC") is MediaKind.AUDIO
@@ -93,14 +162,28 @@ def test_kind_for_extension() -> None:
     assert rules.kind_for("") is None
     assert rules.target_for(MediaKind.VIDEO) == "mp4"
     assert rules.target_for(MediaKind.AUDIO) == "mp3"
+    assert rules.codecs_for(MediaKind.VIDEO) == ("h264", "hevc")
+    assert rules.codecs_for(MediaKind.AUDIO) == ("aac", "mp3", "pcm", "flac")
+    specs = rules.codec_specs(MediaKind.VIDEO)
+    assert [spec.id for spec in specs] == ["h264", "hevc"]
+    assert specs[1].label == "H.265 / HEVC"
+    assert rules.codec_specs(MediaKind.AUDIO)[0].label == "AAC"
 
 
-def test_fingerprint_changes_with_rules() -> None:
+def test_fingerprint_changes_with_format_or_codec_rules() -> None:
     a = CompatibilityRules.from_dict(base_blacklist())
     b = CompatibilityRules.from_dict(base_blacklist())
     c = CompatibilityRules.from_dict(base_blacklist(incompatible_video=["mkv", "avi"]))
+    d = CompatibilityRules.from_dict(
+        base_blacklist(incompatible_video_codecs=["hevc", "mpeg4"])
+    )
+    e = CompatibilityRules.from_dict(
+        base_blacklist(incompatible_audio_codecs=["flac", "opus"])
+    )
     assert a.fingerprint == b.fingerprint
     assert a.fingerprint != c.fingerprint
+    assert a.fingerprint != d.fingerprint
+    assert a.fingerprint != e.fingerprint
 
 
 @pytest.mark.parametrize(
@@ -114,6 +197,12 @@ def test_fingerprint_changes_with_rules() -> None:
         ({"target_video": ""}, "not a valid extension"),
         ({"target_video": "mp3"}, "must be different"),
         ({"audio_formats": ["mp3", "mkv"]}, "both video and audio"),
+        ({"video_codecs": "h264"}, "must be a JSON list of codec ids"),
+        ({"video_codecs": []}, "at least one codec id"),
+        ({"video_codecs": ["vp99"]}, "not a known video codec"),
+        ({"incompatible_video_codecs": ["h265"]}, "not a known video codec"),
+        ({"audio_codecs": ["pcm_s16le"]}, "not a known audio codec"),
+        ({"incompatible_audio_codecs": ["aac", 5]}, "codec id strings"),
     ],
 )
 def test_invalid_blacklist_values_raise_clear_errors(overrides, message) -> None:
@@ -121,7 +210,18 @@ def test_invalid_blacklist_values_raise_clear_errors(overrides, message) -> None
         CompatibilityRules.from_dict(base_blacklist(**overrides))
 
 
-@pytest.mark.parametrize("key", ["target_video", "video_formats", "incompatible_audio"])
+@pytest.mark.parametrize(
+    "key",
+    [
+        "target_video",
+        "video_formats",
+        "incompatible_audio",
+        "video_codecs",
+        "incompatible_video_codecs",
+        "audio_codecs",
+        "incompatible_audio_codecs",
+    ],
+)
 def test_missing_required_key_is_reported(key) -> None:
     data = base_blacklist()
     del data[key]
@@ -146,13 +246,25 @@ def test_load_reports_missing_file_and_bad_json(tmp_path: Path) -> None:
 
 def test_load_custom_file(tmp_path: Path) -> None:
     path = tmp_path / "custom-blacklist.json"
-    path.write_text(json.dumps(base_blacklist(target_video="mov")), encoding="utf-8")
+    path.write_text(
+        json.dumps(
+            base_blacklist(
+                target_video="mov",
+                video_codecs=["hevc"],
+                incompatible_video_codecs=["hevc"],
+            )
+        ),
+        encoding="utf-8",
+    )
     rules = CompatibilityRules.load(path)
     assert rules.source == str(path)
     assert rules.target_video == "mov"
     assert rules.video_formats[0] == "mov"
     assert "mov" in rules.default_video_compatible
     assert "mov" not in rules.incompatible_video
+    # H.264 is added automatically because it is the required video encoding.
+    assert rules.video_codecs == ("hevc", "h264")
+    assert rules.default_video_codecs_compatible == frozenset({"h264"})
 
 
 def test_to_dict_round_trip() -> None:

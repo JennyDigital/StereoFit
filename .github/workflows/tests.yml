@@ -1,29 +1,45 @@
-name: tests
+name: CI (manual)
+
+# Manual-only on purpose: this repository is private, and every automatic run
+# on a private repository consumes the account's included GitHub Actions
+# minutes.  Start it from Actions -> "CI (manual)" -> "Run workflow", or run the
+# same checks locally:
+#   xvfb-run -a python -m pytest -q
+#   scripts/build_appimage.sh --clean
+#
+# If the repository becomes public (standard runners are free for public repos),
+# add `push:` / `pull_request:` triggers under `on:` again.
 
 on:
-  push:
-  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  test:
+  test-and-package:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.9", "3.11", "3.12", "3.13"]
-
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out repository
+        uses: actions/checkout@v7
 
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v7
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: "3.11"
 
       - name: Install system packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg python3-tk xvfb libxkbcommon0 libgl1
+          sudo apt-get install -y \
+            ffmpeg python3-tk xvfb \
+            curl squashfs-tools xz-utils desktop-file-utils appstream \
+            libxkbcommon0 libgl1
 
       - name: Install Python dependencies
         run: |
@@ -34,22 +50,13 @@ jobs:
       - name: Run tests
         run: xvfb-run -a python -m pytest -q
 
-  appimage:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install packaging tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y curl squashfs-tools xz-utils desktop-file-utils appstream
-
       - name: Build AppImage
         run: scripts/build_appimage.sh --clean
 
       - name: Upload AppImage artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: StereoFit-x86_64-AppImage
           path: dist/*.AppImage
           if-no-files-found: error
+          retention-days: 7

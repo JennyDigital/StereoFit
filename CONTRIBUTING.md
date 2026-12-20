@@ -22,10 +22,11 @@ welcome.
 
 ## Running the tests
 
-- Core tests cover blacklist loading, scanning, planning, settings and
-  FFmpeg integration. The integration tests create tiny real media files with
-  FFmpeg, so install FFmpeg to exercise them; they are skipped automatically
-  when it is missing.
+- Core tests cover blacklist loading, encoding-family mapping, FFprobe media
+  inspection, scanning, codec/limit-aware planning, settings and FFmpeg
+  integration. The integration tests create tiny real media files with FFmpeg,
+  so install FFmpeg to exercise them; they are skipped automatically when it is
+  missing.
 - GUI tests are in `tests/test_app_gui.py`. They need a graphical display and
   open real (small) application windows. On a headless Linux machine use:
 
@@ -36,6 +37,10 @@ welcome.
   On Linux without `DISPLAY` the GUI tests are skipped.
 - Please run the full suite before opening a pull request, and add or update
   tests for behaviour changes.
+- The GitHub Actions workflow is manual-only so pushes to this private
+  repository do not spend Actions minutes. Run it from **Actions → CI (manual)
+  → Run workflow** when you want a clean-machine test plus an AppImage artifact;
+  otherwise run the two local commands above.
 
 ## Guidelines
 
@@ -59,9 +64,19 @@ welcome.
 
 ## Changing the blacklist or conversion profile
 
-- The shipped defaults live in `stereofit/data/blacklist.json`. Changing it
-  changes its fingerprint, so users who saved ticks automatically fall back to
-  the new defaults; mention the change in your pull request.
+- The shipped defaults live in `stereofit/data/blacklist.json`. It covers both
+  container extensions and encoding families (`video_codecs`/`audio_codecs`
+  plus their incompatible lists). Changing it changes the fingerprint, so users
+  who saved ticks automatically fall back to the new defaults; mention the
+  change in your pull request.
+- Encoding families and the raw FFprobe codec names they cover are defined in
+  `stereofit/codecs.py`. New FFprobe names for an existing family belong in
+  that spec's `ffprobe_names`; add a new `CodecSpec` (and blacklist entry) for
+  a genuinely new family, plus tests in `test_media.py` and
+  `test_compatibility.py`.
+- Pass-through safety limits (resolution, frame rate, 8-bit 4:2:0, channels,
+  sample rate) live at the top of `stereofit/planner.py` and must stay in sync
+  with the conversion profile.
 - Conversion settings (H.264/AAC and MP3 options) are constants and command
   builders in `stereofit/ffmpeg_backend.py`. Keep outputs conservative for
   older head units, and add an integration test if you change stream
@@ -101,7 +116,8 @@ Please include:
 
 - your operating system and Python version,
 - `ffmpeg -version` output,
-- what you dragged in, what format was ticked, and whether Audio only was on,
+- what you dragged in, which container and encoding ticks were set, and whether
+  Audio only was on,
 - the exact error shown in the output pane (if any), and
 - whether drag-and-drop worked or you used Add files / Add folder.
 

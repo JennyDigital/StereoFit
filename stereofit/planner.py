@@ -1,7 +1,10 @@
 """Decide what happens to each input file and where its output goes.
 
-Only files whose format is unticked (or that must lose their video track in
-audio-only mode) are converted.  Everything else is copied unchanged.
+Only files whose container format or whose actual audio/video encodings are
+unticked (or that must lose their video track in audio-only mode) are
+converted.  Everything else is copied unchanged.  Compatibility is checked with
+FFprobe data attached to each :class:`InputFile`; files that have not been
+inspected yet get a temporary ``ANALYZE`` action.
 """
 
 from __future__ import annotations
@@ -9,43 +12,171 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Iterable, List, Optional, Set, Tuple
 
+from .codecs import codec_spec, required_codecs
 from .compatibility import CompatibilityRules
+from .media import MediaInfo
 from .models import Action, InputFile, Job, MediaKind
 from .scanner import extension_of
 
-_ACTION_BADGE = {
-    Action.COPY: "KEEP",
-    Action.CONVERT_VIDEO: "CONVERT",
-    Action.CONVERT_AUDIO: "CONVERT",
-}
+# Pass-through limits mirror the conversion target profile.  A file with a
+# ticked codec that exceeds these would still choke a cheap head unit, so it is
+# converted to stay within the same safe bounds.  Keep in sync with
+# ffmpeg_backend.MAX_WIDTH / MAX_HEIGHT / MAX_FPS.
+MAX_PASSTHROUGH_WIDTH = 1920
+MAX_PASSTHROUGH_HEIGHT = 1080
+MAX_PASSTHROUGH_FPS = 30.5
+MAX_PASSTHROUGH_CHANNELS = 2
+MAX_PASSTHROUGH_SAMPLE_RATE = 48000
+# 8-bit planar 4:2:0 is what the H.264 Baseline output produces.  Full-range
+# yuvj420p is the same bit depth/subsampling, just with a full-range flag.
+ACCEPTED_PIXEL_FORMATS = frozenset({"yuv420p", "yuvj420p"})
+
+
+def _pixel_format_reason(pix_fmt: str) -> str:
+    lowered = pix_fmt.lower()
+    if any(token in lowered for token in ("10", "12", "16", "p10", "p12", "p16")):
+        return "video over 8-bit"
+    if "422" in lowered:
+        return "4:2:2 video"
+    if "444" in lowered or "rgb" in lowered or "bgr" in lowered:
+        return "4:4:4 video"
+    return f"video {pix_fmt}"
+
+
+def _video_reasons(
+    info: MediaInfo,
+    rules: CompatibilityRules,
+    compatible_video_codecs: Set[str],
+) -> List[str]:
+    video = info.video
+    if video is None:
+        return []
+    group = video.codec_group
+    if group is None or group not in rules.video_codecs:
+        return ["unknown video codec"]
+    if group not in compatible_video_codecs:
+        return [f"{codec_spec(MediaKind.VIDEO, group).short} unticked"]
+
+    reasons: List[str] = []
+    if video.pix_fmt and video.pix_fmt.lower() not in ACCEPTED_PIXEL_FORMATS:
+        reasons.append(_pixel_format_reason(video.pix_fmt))
+    if (
+        video.width is not None
+        and video.height is not None
+        and (video.width > MAX_PASSTHROUGH_WIDTH or video.height > MAX_PASSTHROUGH_HEIGHT)
+    ):
+        reasons.append(f"over {MAX_PASSTHROUGH_WIDTH}x{MAX_PASSTHROUGH_HEIGHT}")
+    if video.fps is not None and video.fps > MAX_PASSTHROUGH_FPS:
+        reasons.append("over 30 fps")
+    return reasons
+
+
+def _audio_reasons(
+    info: MediaInfo,
+    rules: CompatibilityRules,
+    compatible_audio_codecs: Set[str],
+    *,
+    require_stream: bool,
+) -> List[str]:
+    audio = info.audio
+    if audio is None:
+        return ["no audio stream"] if require_stream else []
+    group = audio.codec_group
+    if group is None or group not in rules.audio_codecs:
+        return ["unknown audio codec"]
+    if group not in compatible_audio_codecs:
+        return [f"{codec_spec(MediaKind.AUDIO, group).short} unticked"]
+
+    reasons: List[str] = []
+    if audio.channels is not None and audio.channels > MAX_PASSTHROUGH_CHANNELS:
+        reasons.append(f"over {MAX_PASSTHROUGH_CHANNELS} channels")
+    if audio.sample_rate is not None and audio.sample_rate > MAX_PASSTHROUGH_SAMPLE_RATE:
+        reasons.append("over 48 kHz")
+    return reasons
+
+
+def compatibility_for(
+    item: InputFile,
+    rules: CompatibilityRules,
+    compatible_video: Iterable[str],
+    compatible_audio: Iterable[str],
+    compatible_video_codecs: Iterable[str],
+    compatible_audio_codecs: Iterable[str],
+    audio_only: bool,
+) -> Tuple[Optional[Action], Tuple[str, ...]]:
+    """Return ``(action, reasons)`` for one input.
+
+    ``action`` is ``None`` while the file still needs FFprobe analysis.  The
+    reasons are short user-facing explanations for a conversion (empty for a
+    copy or for audio-only extraction, whose badge already says ``AUDIO``).
+    """
+    if item.needs_analysis:
+        return None, ()
+
+    ext = extension_of(item.path)
+    video_formats = set(compatible_video) | {rules.target_video}
+    audio_formats = set(compatible_audio) | {rules.target_audio}
+    video_codec_ticks = set(compatible_video_codecs) | set(required_codecs(MediaKind.VIDEO))
+    audio_codec_ticks = set(compatible_audio_codecs) | set(required_codecs(MediaKind.AUDIO))
+
+    if audio_only and item.kind is MediaKind.VIDEO:
+        # Output must never contain a video track.  Every video file (even one
+        # whose container and encodings are ticked) is stripped to target audio.
+        return Action.CONVERT_AUDIO, ()
+
+    info = item.info
+    if info is not None and not info.readable:
+        info = None
+
+    if item.kind is MediaKind.VIDEO:
+        if ext not in video_formats:
+            return Action.CONVERT_VIDEO, (f"{ext.upper()} unticked",)
+        if info is None:
+            return Action.CONVERT_VIDEO, ("inspection failed",)
+        reasons = _video_reasons(info, rules, video_codec_ticks)
+        reasons += _audio_reasons(
+            info, rules, audio_codec_ticks, require_stream=False
+        )
+        if reasons:
+            return Action.CONVERT_VIDEO, tuple(dict.fromkeys(reasons))
+        return Action.COPY, ()
+
+    # Standalone audio input, in either normal or Audio only mode.
+    if ext not in audio_formats:
+        return Action.CONVERT_AUDIO, (f"{ext.upper()} unticked",)
+    if info is None:
+        return Action.CONVERT_AUDIO, ("inspection failed",)
+    reasons = _audio_reasons(info, rules, audio_codec_ticks, require_stream=True)
+    if reasons:
+        return Action.CONVERT_AUDIO, tuple(reasons)
+    return Action.COPY, ()
 
 
 def decide_action(
     ext: str,
     kind: MediaKind,
+    info: Optional[MediaInfo],
+    rules: CompatibilityRules,
     compatible_video: Iterable[str],
     compatible_audio: Iterable[str],
+    compatible_video_codecs: Iterable[str],
+    compatible_audio_codecs: Iterable[str],
     audio_only: bool,
+    *,
+    analyzed: bool = True,
 ) -> Action:
-    """Return the action for one file.
-
-    *ext* may be given with or without a leading dot and in any case.
-    """
-    ext = ext.lower().lstrip(".")
-    video_set = set(compatible_video)
-    audio_set = set(compatible_audio)
-
-    if audio_only:
-        # Output must never contain a video track.  Compatible audio-only files
-        # can pass through; every video file is stripped to the target audio
-        # format, even if its container is normally ticked.
-        if kind is MediaKind.AUDIO and ext in audio_set:
-            return Action.COPY
-        return Action.CONVERT_AUDIO
-
-    if kind is MediaKind.VIDEO:
-        return Action.COPY if ext in video_set else Action.CONVERT_VIDEO
-    return Action.COPY if ext in audio_set else Action.CONVERT_AUDIO
+    """Convenience wrapper returning just the action for a single file."""
+    probe = InputFile(Path(f"input.{ext.lower().lstrip('.')}"), kind, info=info, analyzed=analyzed)
+    action, _reasons = compatibility_for(
+        probe,
+        rules,
+        compatible_video,
+        compatible_audio,
+        compatible_video_codecs,
+        compatible_audio_codecs,
+        audio_only,
+    )
+    return action if action is not None else Action.ANALYZE
 
 
 def _same_folder(path: Path, folder: Path) -> bool:
@@ -83,12 +214,21 @@ def plan_jobs(
     compatible_audio: Iterable[str],
     audio_only: bool,
     output_dir: Path,
+    *,
+    compatible_video_codecs: Optional[Iterable[str]] = None,
+    compatible_audio_codecs: Optional[Iterable[str]] = None,
 ) -> List[Job]:
     """Build the complete, collision-free output plan.
 
-    Compatible files are copied unchanged.  Incompatible video files become
-    ``target_video`` (MP4) and incompatible audio files become ``target_audio``
-    (MP3).  In audio-only mode every video input is stripped to MP3.
+    Compatibility requires both a ticked container format and ticked encodings
+    for the streams inside the file.  Compatible files are copied unchanged.
+    Incompatible video files become ``target_video`` (MP4) and incompatible
+    audio files become ``target_audio`` (MP3).  In audio-only mode every video
+    input is stripped to target audio.
+
+    Files that have not been analyzed yet get a temporary ``ANALYZE`` action and
+    placeholder output name.  They are never scheduled for conversion; callers
+    re-plan once FFprobe results arrive.
 
     Output files are written flat into *output_dir*.  Existing names are never
     overwritten with a different source: a ``name (1).ext`` suffix is added
@@ -102,8 +242,18 @@ def plan_jobs(
         output_dir = output_dir.absolute()
 
     items = list(inputs)
-    compatible_video = set(compatible_video) | {rules.target_video}
-    compatible_audio = set(compatible_audio) | {rules.target_audio}
+    video_format_ticks = set(compatible_video) | {rules.target_video}
+    audio_format_ticks = set(compatible_audio) | {rules.target_audio}
+    video_codec_ticks = (
+        set(rules.default_video_codecs_compatible)
+        if compatible_video_codecs is None
+        else set(compatible_video_codecs)
+    ) | set(required_codecs(MediaKind.VIDEO))
+    audio_codec_ticks = (
+        set(rules.default_audio_codecs_compatible)
+        if compatible_audio_codecs is None
+        else set(compatible_audio_codecs)
+    ) | set(required_codecs(MediaKind.AUDIO))
 
     # Names of all source files sitting in the output folder are reserved so a
     # conversion can never clobber one of its own inputs.
@@ -115,26 +265,59 @@ def plan_jobs(
     jobs: List[Job] = []
     for index, item in enumerate(items, start=1):
         ext = extension_of(item.path)
-        action = decide_action(
-            ext, item.kind, compatible_video, compatible_audio, audio_only
+        media_duration = (
+            item.info.duration
+            if item.info is not None and item.info.duration is not None
+            else None
         )
+
+        if item.needs_analysis:
+            jobs.append(
+                Job(
+                    id=index,
+                    input_path=item.path,
+                    # Placeholder only; the real name is planned after analysis.
+                    output_path=output_dir / item.path.name,
+                    action=Action.ANALYZE,
+                    media_kind=item.kind,
+                    input_ext=ext,
+                    output_ext=ext,
+                    origin=item.origin,
+                    media_duration=media_duration,
+                )
+            )
+            continue
+
+        action, reason_tuple = compatibility_for(
+            item,
+            rules,
+            video_format_ticks,
+            audio_format_ticks,
+            video_codec_ticks,
+            audio_codec_ticks,
+            audio_only,
+        )
+        if action is None:  # pragma: no cover - needs_analysis handled above
+            action = Action.ANALYZE
+        reason = " + ".join(reason_tuple)
+
         if action is Action.COPY:
             output_ext = ext
-        elif action is Action.CONVERT_VIDEO:
-            output_ext = rules.target_video
-        else:
-            output_ext = rules.target_audio
-
-        in_place = False
-        if action is Action.COPY:
             if _same_folder(item.path, output_dir):
-                # Already in the destination folder: nothing to copy.
                 in_place = True
                 output_path = item.path
             else:
+                in_place = False
                 final_name = _unique_name(item.path.name, taken)
                 output_path = output_dir / final_name
         else:
+            in_place = False
+            if action is Action.CONVERT_VIDEO:
+                output_ext = rules.target_video
+            elif action is Action.CONVERT_AUDIO:
+                output_ext = rules.target_audio
+            else:
+                output_ext = ext
             desired = f"{item.path.stem}.{output_ext}"
             final_name = _unique_name(desired, taken)
             output_path = output_dir / final_name
@@ -149,6 +332,8 @@ def plan_jobs(
                 input_ext=ext,
                 output_ext=output_ext,
                 origin=item.origin,
+                reason=reason,
+                media_duration=media_duration,
                 in_place=in_place,
             )
         )
@@ -158,34 +343,43 @@ def plan_jobs(
 def badge_for(job: Job) -> Tuple[str, str]:
     """Return ``(label, tone)`` for the action pill shown on an input row.
 
-    Tones are ``"keep"``, ``"convert"`` and ``"audio"``; the GUI maps them to
-    colours.  Audio-only extraction gets its own label so it is obvious that
-    the video track is being removed.
+    Tones are ``"keep"``, ``"convert"``, ``"audio"`` and ``"check"``; the GUI
+    maps them to colours.
     """
+    if job.action is Action.ANALYZE:
+        return "CHECK", "check"
     if job.action is Action.COPY:
-        return _ACTION_BADGE[Action.COPY], "keep"
+        return "KEEP", "keep"
     if job.action is Action.CONVERT_AUDIO and job.media_kind is MediaKind.VIDEO:
         return "AUDIO", "audio"
-    return _ACTION_BADGE[job.action], "convert"
+    return "CONVERT", "convert"
 
 
 def plan_counts(jobs: Iterable[Job]) -> Tuple[int, int]:
-    """Return ``(files_to_convert, files_to_copy)`` for the current plan."""
+    """Return ``(files_to_convert, files_to_copy)`` for settled jobs."""
     convert = 0
     copy = 0
     for job in jobs:
         if job.action is Action.COPY:
             copy += 1
-        else:
+        elif job.action is not Action.ANALYZE:
             convert += 1
     return convert, copy
 
 
+def analysis_count(jobs: Iterable[Job]) -> int:
+    """Number of jobs still waiting for FFprobe analysis."""
+    return sum(1 for job in jobs if job.action is Action.ANALYZE)
+
+
 def convert_button_text(jobs: Iterable[Job]) -> str:
     jobs = list(jobs)
-    convert, copy = plan_counts(jobs)
+    pending = analysis_count(jobs)
     if not jobs:
         return "Convert files"
+    if pending:
+        return f"Analyzing {pending} file{'s' if pending != 1 else ''}…"
+    convert, copy = plan_counts(jobs)
     if convert and copy:
         return f"Convert {convert} · Copy {copy}"
     if convert:
@@ -196,10 +390,14 @@ def convert_button_text(jobs: Iterable[Job]) -> str:
 def input_subline(job: Job, limit: Optional[int] = None) -> str:
     """Small second line under a filename in the input list.
 
-    When *limit* is given the text is fitted to that many characters.  The
-    output name and the "video removed" note take priority over the origin
-    folder, so the useful part stays visible in a narrow window.
+    Conversions explain *why* they are needed (for example "HEVC unticked" or
+    "AC-3 unticked"), which is especially useful when an MP4 is converted even
+    though its container format is ticked.  When *limit* is given the text is
+    fitted to that many characters.
     """
+    if job.action is Action.ANALYZE:
+        return _shorten("Checking encodings…", limit) if limit is not None else "Checking encodings…"
+
     if limit is None:
         output_name = _shorten(job.output_name, 30)
         if job.action is Action.COPY:
@@ -208,10 +406,12 @@ def input_subline(job: Job, limit: Optional[int] = None) -> str:
                 return f"{_shorten(job.origin, 24)}  ·  {detail}"
             return detail.capitalize()
         arrow = f"→ {output_name}"
-        if job.origin:
-            arrow = f"{_shorten(job.origin, 24)}  {arrow}"
         if job.removes_video:
             arrow += "  ·  video removed"
+        if job.reason:
+            return f"{job.reason}  {arrow}"
+        if job.origin:
+            arrow = f"{_shorten(job.origin, 24)}  {arrow}"
         return arrow
 
     limit = max(12, int(limit))
@@ -223,7 +423,7 @@ def input_subline(job: Job, limit: Optional[int] = None) -> str:
         separator = "  ·  "
         room = limit - len(detail) - len(separator)
         # A heavily truncated origin (for example "de…ay") is less useful than
-        # simply showing the action, so drop the origin unless ~8 chars fit.
+        # simply showing the action, so drop the origin unless ~10 chars fit.
         if room < 10:
             return _shorten(fallback, limit)
         return f"{_shorten_path_tail(job.origin, room)}{separator}{detail}"
@@ -232,6 +432,21 @@ def input_subline(job: Job, limit: Optional[int] = None) -> str:
     # At very narrow widths use a shorter note instead of losing the filename.
     if job.removes_video and limit < len("→ ") + 8 + len(tail) + 2:
         tail = " · no video"
+
+    if job.reason:
+        arrow = f"→ {job.output_name}{tail}"
+        candidate = f"{job.reason}  {arrow}"
+        if len(candidate) <= limit:
+            return candidate
+        # Keep the explanation and shorten the output name; the right pane
+        # still shows the full planned filename.
+        available = limit - len(job.reason) - 2 - len("→ ") - len(tail)
+        if available >= 6:
+            candidate = f"{job.reason}  → {_shorten(job.output_name, available)}{tail}"
+            if len(candidate) <= limit:
+                return candidate
+        return _shorten(job.reason, limit)
+
     core = f"→ {job.output_name}{tail}"
     if len(core) > limit:
         available = max(4, limit - len("→ ") - len(tail))
@@ -247,6 +462,9 @@ def input_subline(job: Job, limit: Optional[int] = None) -> str:
 
 def output_subline(job: Job, limit: Optional[int] = None) -> str:
     """Small second line under an output filename before processing starts."""
+    if job.action is Action.ANALYZE:
+        text = "Waiting for encoding check"
+        return _shorten(text, limit) if limit is not None else text
     if limit is None:
         if job.in_place:
             return "Already in the output folder"

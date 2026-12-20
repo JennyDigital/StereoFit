@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Set
 
 from .compatibility import CompatibilityRules
+from .models import MediaKind
 
 APP_DIR_NAME = "StereoFit"
 CONFIG_DIR_ENV = "STEREOTFIT_CONFIG_DIR"
@@ -52,6 +53,8 @@ def default_output_dir() -> Path:
 class Preferences:
     compatible_video: Set[str] = field(default_factory=set)
     compatible_audio: Set[str] = field(default_factory=set)
+    compatible_video_codecs: Set[str] = field(default_factory=set)
+    compatible_audio_codecs: Set[str] = field(default_factory=set)
     audio_only: bool = False
     output_dir: Path = field(default_factory=default_output_dir)
 
@@ -91,6 +94,8 @@ def preferences_from_saved(
     prefs = Preferences(
         compatible_video=set(rules.default_video_compatible),
         compatible_audio=set(rules.default_audio_compatible),
+        compatible_video_codecs=set(rules.default_video_codecs_compatible),
+        compatible_audio_codecs=set(rules.default_audio_codecs_compatible),
         audio_only=False,
         output_dir=Path(fallback_output_dir) if fallback_output_dir else default_output_dir(),
     )
@@ -124,6 +129,21 @@ def preferences_from_saved(
                 if isinstance(ext, str) and ext in rules.audio_formats
             } | {rules.target_audio}
 
+        raw_video_codecs = saved.get("compatible_video_codecs")
+        raw_audio_codecs = saved.get("compatible_audio_codecs")
+        if isinstance(raw_video_codecs, list):
+            prefs.compatible_video_codecs = {
+                codec_id
+                for codec_id in raw_video_codecs
+                if isinstance(codec_id, str) and codec_id in rules.video_codecs
+            } | set(rules.required_codecs_for(MediaKind.VIDEO))
+        if isinstance(raw_audio_codecs, list):
+            prefs.compatible_audio_codecs = {
+                codec_id
+                for codec_id in raw_audio_codecs
+                if isinstance(codec_id, str) and codec_id in rules.audio_codecs
+            } | set(rules.required_codecs_for(MediaKind.AUDIO))
+
     return prefs
 
 
@@ -133,6 +153,12 @@ def preferences_to_saved(prefs: Preferences, rules: CompatibilityRules) -> Dict[
         "blacklist_fingerprint": rules.fingerprint,
         "compatible_video": sorted(set(prefs.compatible_video) | {rules.target_video}),
         "compatible_audio": sorted(set(prefs.compatible_audio) | {rules.target_audio}),
+        "compatible_video_codecs": sorted(
+            set(prefs.compatible_video_codecs) | set(rules.required_codecs_for(MediaKind.VIDEO))
+        ),
+        "compatible_audio_codecs": sorted(
+            set(prefs.compatible_audio_codecs) | set(rules.required_codecs_for(MediaKind.AUDIO))
+        ),
         "audio_only": bool(prefs.audio_only),
         "output_dir": str(prefs.output_dir),
     }

@@ -1,9 +1,11 @@
 """Compatibility rules loaded from the shipped blacklist file.
 
-The blacklist describes which media extensions are known to be incompatible
-with the target stereo.  Extensions that are not blacklisted start out ticked
-("compatible") and are copied unchanged; blacklisted extensions start unticked
-and are converted.
+Compatibility has two layers: the container extension (MP4, MKV, ...) and the
+actual encodings inside (H.264, HEVC, AAC, AC-3, ...).  The blacklist lists
+known containers and codec families; anything not blacklisted starts ticked
+("compatible") and can be copied unchanged.  Blacklisted entries start unticked
+and cause a file to be converted.  Output-required codecs (H.264, AAC and MP3)
+are always ticked.
 """
 
 from __future__ import annotations
@@ -15,6 +17,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, Mapping, Optional, Tuple
 
+from .codecs import (
+    codec_specs_for,
+    known_codec_ids,
+    required_codecs,
+)
 from .models import MediaKind
 
 _EXT_RE = re.compile(r"^[a-z0-9][a-z0-9+_-]*$")
@@ -25,6 +32,10 @@ _REQUIRED_KEYS = (
     "incompatible_video",
     "audio_formats",
     "incompatible_audio",
+    "video_codecs",
+    "incompatible_video_codecs",
+    "audio_codecs",
+    "incompatible_audio_codecs",
 )
 
 
@@ -62,15 +73,49 @@ def _normalise_list(
     values = []
     seen = set()
     for item in raw:
-        try:
-            ext = _normalise_extension(item, key, source)
-        except BlacklistError:
-            raise
+        ext = _normalise_extension(item, key, source)
         if ext not in seen:
             seen.add(ext)
             values.append(ext)
     if not allow_empty and not values:
         raise BlacklistError(f'{source}: "{key}" must contain at least one extension.')
+    return tuple(values)
+
+
+def _normalise_codec_list(
+    data: Mapping[str, Any],
+    key: str,
+    source: str,
+    kind: MediaKind,
+    *,
+    allow_empty: bool = True,
+) -> Tuple[str, ...]:
+    if key not in data:
+        raise BlacklistError(f'{source}: missing required key "{key}".')
+    raw = data[key]
+    if not isinstance(raw, list):
+        raise BlacklistError(f'{source}: "{key}" must be a JSON list of codec ids.')
+    known = known_codec_ids(kind)
+    known_set = set(known)
+    values = []
+    seen = set()
+    for item in raw:
+        if not isinstance(item, str):
+            raise BlacklistError(
+                f'{source}: "{key}" must contain only codec id strings, got {item!r}.'
+            )
+        codec_id = item.strip().lower()
+        if codec_id not in known_set:
+            sample = ", ".join(known)
+            raise BlacklistError(
+                f'{source}: "{item}" in "{key}" is not a known {kind.value} codec '
+                f"(known: {sample})."
+            )
+        if codec_id not in seen:
+            seen.add(codec_id)
+            values.append(codec_id)
+    if not allow_empty and not values:
+        raise BlacklistError(f'{source}: "{key}" must contain at least one codec id.')
     return tuple(values)
 
 
@@ -82,7 +127,7 @@ def _normalise_target(data: Mapping[str, Any], key: str, source: str) -> str:
 
 @dataclass(frozen=True)
 class CompatibilityRules:
-    """Known media formats, their default compatibility and output targets."""
+    """Known containers and codec families, their defaults and output targets."""
 
     video_formats: Tuple[str, ...]
     incompatible_video: FrozenSet[str]
@@ -90,6 +135,10 @@ class CompatibilityRules:
     incompatible_audio: FrozenSet[str]
     target_video: str = "mp4"
     target_audio: str = "mp3"
+    video_codecs: Tuple[str, ...] = ()
+    incompatible_video_codecs: FrozenSet[str] = frozenset()
+    audio_codecs: Tuple[str, ...] = ()
+    incompatible_audio_codecs: FrozenSet[str] = frozenset()
     source: str = field(default="", compare=False)
     fingerprint: str = field(default="", compare=False)
 
@@ -100,6 +149,24 @@ class CompatibilityRules:
         )
         object.__setattr__(
             self, "incompatible_audio", frozenset(self.incompatible_audio) - {self.target_audio}
+        )
+
+        # Direct construction without codec lists defaults to all known codecs.
+        if not self.video_codecs:
+            object.__setattr__(self, "video_codecs", known_codec_ids(MediaKind.VIDEO))
+        if not self.audio_codecs:
+            object.__setattr__(self, "audio_codecs", known_codec_ids(MediaKind.AUDIO))
+        object.__setattr__(
+            self,
+            "incompatible_video_codecs",
+            frozenset(self.incompatible_video_codecs)
+            - set(required_codecs(MediaKind.VIDEO)),
+        )
+        object.__setattr__(
+            self,
+            "incompatible_audio_codecs",
+            frozenset(self.incompatible_audio_codecs)
+            - set(required_codecs(MediaKind.AUDIO)),
         )
         if not self.fingerprint:
             object.__setattr__(self, "fingerprint", self._compute_fingerprint())
@@ -112,6 +179,10 @@ class CompatibilityRules:
             "incompatible_video": sorted(self.incompatible_video),
             "audio_formats": list(self.audio_formats),
             "incompatible_audio": sorted(self.incompatible_audio),
+            "video_codecs": list(self.video_codecs),
+            "incompatible_video_codecs": sorted(self.incompatible_video_codecs),
+            "audio_codecs": list(self.audio_codecs),
+            "incompatible_audio_codecs": sorted(self.incompatible_audio_codecs),
         }
         raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
         return hashlib.sha256(raw).hexdigest()
@@ -191,6 +262,41 @@ class CompatibilityRules:
                 f"{source}: these extensions appear in both video and audio lists: {sample}."
             )
 
+        # ---- codec families ----
+        video_codecs = _normalise_codec_list(
+            data, "video_codecs", source, MediaKind.VIDEO, allow_empty=False
+        )
+        incompatible_video_codecs = set(
+            _normalise_codec_list(
+                data, "incompatible_video_codecs", source, MediaKind.VIDEO
+            )
+        )
+        audio_codecs = _normalise_codec_list(
+            data, "audio_codecs", source, MediaKind.AUDIO, allow_empty=False
+        )
+        incompatible_audio_codecs = set(
+            _normalise_codec_list(
+                data, "incompatible_audio_codecs", source, MediaKind.AUDIO
+            )
+        )
+
+        # Keep blacklisted codec ids and required output codecs in the known
+        # lists even if the author forgot to repeat them there.
+        video_codecs = tuple(
+            dict.fromkeys(
+                video_codecs
+                + tuple(sorted(incompatible_video_codecs))
+                + required_codecs(MediaKind.VIDEO)
+            )
+        )
+        audio_codecs = tuple(
+            dict.fromkeys(
+                audio_codecs
+                + tuple(sorted(incompatible_audio_codecs))
+                + required_codecs(MediaKind.AUDIO)
+            )
+        )
+
         return cls(
             video_formats=video_formats,
             incompatible_video=frozenset(incompatible_video),
@@ -198,6 +304,10 @@ class CompatibilityRules:
             incompatible_audio=frozenset(incompatible_audio),
             target_video=target_video,
             target_audio=target_audio,
+            video_codecs=video_codecs,
+            incompatible_video_codecs=frozenset(incompatible_video_codecs),
+            audio_codecs=audio_codecs,
+            incompatible_audio_codecs=frozenset(incompatible_audio_codecs),
             source=source,
         )
 
@@ -205,8 +315,20 @@ class CompatibilityRules:
     def formats_for(self, kind: MediaKind) -> Tuple[str, ...]:
         return self.video_formats if kind is MediaKind.VIDEO else self.audio_formats
 
+    def codecs_for(self, kind: MediaKind) -> Tuple[str, ...]:
+        return self.video_codecs if kind is MediaKind.VIDEO else self.audio_codecs
+
+    def target_for(self, kind: MediaKind) -> str:
+        return self.target_video if kind is MediaKind.VIDEO else self.target_audio
+
+    def required_codecs_for(self, kind: MediaKind) -> FrozenSet[str]:
+        return frozenset(required_codecs(kind))
+
+    def is_required_codec(self, kind: MediaKind, codec_id: str) -> bool:
+        return codec_id in required_codecs(kind)
+
     def default_compatible(self, kind: MediaKind) -> FrozenSet[str]:
-        """Formats ticked by default (everything not blacklisted, plus target)."""
+        """Container formats ticked by default (not blacklisted, plus target)."""
         if kind is MediaKind.VIDEO:
             return frozenset(
                 (set(self.video_formats) - set(self.incompatible_video))
@@ -217,6 +339,16 @@ class CompatibilityRules:
             | {self.target_audio}
         )
 
+    def default_compatible_codecs(self, kind: MediaKind) -> FrozenSet[str]:
+        """Codec families ticked by default (not blacklisted, plus required)."""
+        ids = set(self.codecs_for(kind))
+        blacklist = (
+            self.incompatible_video_codecs
+            if kind is MediaKind.VIDEO
+            else self.incompatible_audio_codecs
+        )
+        return frozenset((ids - set(blacklist)) | set(required_codecs(kind)))
+
     @property
     def default_video_compatible(self) -> FrozenSet[str]:
         return self.default_compatible(MediaKind.VIDEO)
@@ -224,6 +356,14 @@ class CompatibilityRules:
     @property
     def default_audio_compatible(self) -> FrozenSet[str]:
         return self.default_compatible(MediaKind.AUDIO)
+
+    @property
+    def default_video_codecs_compatible(self) -> FrozenSet[str]:
+        return self.default_compatible_codecs(MediaKind.VIDEO)
+
+    @property
+    def default_audio_codecs_compatible(self) -> FrozenSet[str]:
+        return self.default_compatible_codecs(MediaKind.AUDIO)
 
     def all_formats(self) -> FrozenSet[str]:
         return frozenset(self.video_formats) | frozenset(self.audio_formats)
@@ -237,16 +377,24 @@ class CompatibilityRules:
             return MediaKind.AUDIO
         return None
 
-    def target_for(self, kind: MediaKind) -> str:
-        return self.target_video if kind is MediaKind.VIDEO else self.target_audio
+    def codec_specs(self, kind: MediaKind):
+        """Codec specs in display/blacklist order for *kind*."""
+        by_id = {spec.id: spec for spec in codec_specs_for(kind)}
+        return tuple(by_id[codec_id] for codec_id in self.codecs_for(kind))
 
     def blacklisted_count(self) -> int:
-        return len(self.incompatible_video) + len(self.incompatible_audio)
+        return (
+            len(self.incompatible_video)
+            + len(self.incompatible_audio)
+            + len(self.incompatible_video_codecs)
+            + len(self.incompatible_audio_codecs)
+        )
 
     def summary(self) -> str:
         return (
-            f"{len(self.video_formats)} video and {len(self.audio_formats)} audio formats known; "
-            f"{self.blacklisted_count()} start unticked."
+            f"{len(self.video_formats)} video and {len(self.audio_formats)} audio containers, "
+            f"{len(self.video_codecs)} video and {len(self.audio_codecs)} audio codec families known; "
+            f"{self.blacklisted_count()} tick boxes start unticked."
         )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -258,4 +406,8 @@ class CompatibilityRules:
             "incompatible_video": sorted(self.incompatible_video),
             "audio_formats": list(self.audio_formats),
             "incompatible_audio": sorted(self.incompatible_audio),
+            "video_codecs": list(self.video_codecs),
+            "incompatible_video_codecs": sorted(self.incompatible_video_codecs),
+            "audio_codecs": list(self.audio_codecs),
+            "incompatible_audio_codecs": sorted(self.incompatible_audio_codecs),
         }

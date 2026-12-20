@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tkinter import filedialog, messagebox
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
@@ -31,14 +32,17 @@ except Exception:  # pragma: no cover - future CustomTkinter layout change
     ScalingTracker = None  # type: ignore[assignment]
 
 from . import __version__, theme
+from .codecs import codec_short
 from .compatibility import BlacklistError, CompatibilityRules
 from .ffmpeg_backend import (
     ConversionEngine,
     ConversionSetupError,
     FFmpegTools,
 )
-from .models import Action, InputFile, Job, JobStatus, RunSummary
+from .media import MediaInfo, probe_media_file
+from .models import Action, InputFile, Job, JobStatus, MediaKind, RunSummary
 from .planner import (
+    analysis_count,
     convert_button_text,
     ellipsize_middle,
     plan_counts,
@@ -80,6 +84,7 @@ WINDOW_HEIGHT = 900
 MIN_WIDTH = 1180
 MIN_HEIGHT = 720
 POLL_MS = 50
+PROBE_POLL_MS = 40
 COMPAT_ACCENT = "#0F766E"
 COMPAT_ACCENT_HOVER = "#115E59"
 
@@ -185,6 +190,7 @@ class StereoFitApp(_AppRoot):
         blacklist_path: Optional[Path] = None,
         settings_path: Optional[Path] = None,
         tools: Optional[FFmpegTools] = None,
+        probe_media: Optional[Callable[[Path], MediaInfo]] = None,
     ) -> None:
         # Validate the blacklist before creating any Tk windows so a bad custom
         # file produces a clean error instead of a half-built application.
@@ -196,6 +202,10 @@ class StereoFitApp(_AppRoot):
         self._store = SettingsStore(self._settings_path)
         self._prefs: Preferences = load_preferences(self._store, self._rules)
         self._tools: FFmpegTools = tools if tools is not None else FFmpegTools.discover()
+        # ``probe_media`` is an injection point for tests; production code uses
+        # FFprobe from the discovered tools unless the caller provides one.
+        self._probe_media_fn = probe_media
+        self._analysis_available = probe_media is not None or self._tools.available
 
         self._inputs: List[InputFile] = []
         self._jobs: List[Job] = []
@@ -204,7 +214,17 @@ class StereoFitApp(_AppRoot):
         self._input_rows: List[InputRow] = []
         self._compat_vars: Dict[str, tk.BooleanVar] = {}
         self._compat_checks: Dict[str, ctk.CTkCheckBox] = {}
+        self._compat_codec_vars: Dict[str, tk.BooleanVar] = {}
+        self._compat_codec_checks: Dict[str, ctk.CTkCheckBox] = {}
         self._compat_tab = "audio" if self._prefs.audio_only else "video"
+        self._compat_view = "containers"
+
+        # Background FFprobe analysis of newly added files.
+        self._probe_pending_keys: Set[str] = set()
+        self._probe_results: "queue.Queue[Tuple[str, MediaInfo]]" = queue.Queue()
+        self._probe_executor: Optional[ThreadPoolExecutor] = None
+        self._probe_poll_after_id: Optional[str] = None
+        self._probe_workers = min(8, max(2, os.cpu_count() or 2))
 
         self._busy = False
         self._cancel_requested = False
@@ -565,8 +585,8 @@ class StereoFitApp(_AppRoot):
 
         ctk.CTkLabel(
             wrap,
-            text="Tick what your stereo plays. Unticked formats are converted; "
-            "ticked formats are copied unchanged.",
+            text="Tick the containers and encodings your stereo plays. Unticked "
+            "ones are converted; ticked ones are copied unchanged.",
             font=self.fonts.card_sub,
             text_color=theme.MUTED,
             justify="left",
@@ -574,12 +594,7 @@ class StereoFitApp(_AppRoot):
             wraplength=292,
         ).pack(fill="x", pady=(6, 10))
 
-        self.compat_tab = ctk.CTkSegmentedButton(
-            wrap,
-            values=["Video", "Audio"],
-            command=self._on_compat_tab,
-            font=self.fonts.body_bold,
-            height=34,
+        segmented_style = dict(
             corner_radius=10,
             border_width=2,
             fg_color=theme.BORDER,
@@ -590,11 +605,30 @@ class StereoFitApp(_AppRoot):
             text_color=theme.TEXT,
             text_color_disabled=theme.DIM,
         )
+        self.compat_tab = ctk.CTkSegmentedButton(
+            wrap,
+            values=["Video", "Audio"],
+            command=self._on_compat_tab,
+            font=self.fonts.body_bold,
+            height=34,
+            **segmented_style,
+        )
         self.compat_tab.pack(fill="x")
         self.compat_tab.set("Audio" if self._compat_tab == "audio" else "Video")
 
+        self.compat_view = ctk.CTkSegmentedButton(
+            wrap,
+            values=["Containers", "Encodings"],
+            command=self._on_compat_view,
+            font=self.fonts.check,
+            height=30,
+            **segmented_style,
+        )
+        self.compat_view.pack(fill="x", pady=(8, 0))
+        self.compat_view.set("Encodings" if self._compat_view == "encodings" else "Containers")
+
         counter = ctk.CTkFrame(wrap, fg_color="transparent")
-        counter.pack(fill="x", pady=(9, 4))
+        counter.pack(fill="x", pady=(8, 4))
         self.compat_count_label = ctk.CTkLabel(
             counter,
             text="",
@@ -794,6 +828,8 @@ class StereoFitApp(_AppRoot):
             self._prefs.compatible_audio,
             self._prefs.audio_only,
             self._prefs.output_dir,
+            compatible_video_codecs=self._prefs.compatible_video_codecs,
+            compatible_audio_codecs=self._prefs.compatible_audio_codecs,
         )
         self._job_by_id = {job.id: job for job in self._jobs}
         self._rebuild_rows()
@@ -964,7 +1000,8 @@ class StereoFitApp(_AppRoot):
             enabled = False
         else:
             text = convert_button_text(self._jobs)
-            enabled = bool(self._jobs) and self._tools.available
+            pending = analysis_count(self._jobs)
+            enabled = bool(self._jobs) and self._tools.available and pending == 0
         self.convert_button.configure(
             text=text,
             state="normal" if enabled else "disabled",
@@ -997,6 +1034,16 @@ class StereoFitApp(_AppRoot):
                 "Add video or audio files on the left to get started.", theme.MUTED
             )
             return
+        pending = analysis_count(self._jobs)
+        if pending:
+            total = len(self._jobs)
+            checked = total - pending
+            self._set_status(
+                f"Analyzing encodings… {checked} of {total} file"
+                f"{'s' if total != 1 else ''} checked.",
+                theme.BLUE,
+            )
+            return
         convert, copy = plan_counts(self._jobs)
         parts = []
         if convert:
@@ -1005,9 +1052,9 @@ class StereoFitApp(_AppRoot):
             parts.append(f"{copy} to copy")
         lead = " · ".join(parts)
         if convert:
-            tail = "only unticked formats are converted."
+            tail = "unticked containers and encodings are converted."
         else:
-            tail = "every file is already in a ticked format and is copied unchanged."
+            tail = "every file passed its container and encoding checks and is copied unchanged."
         self._set_status(f"{lead} — {tail}", theme.MUTED)
 
     def _save_prefs(self) -> bool:
@@ -1076,7 +1123,14 @@ class StereoFitApp(_AppRoot):
             return
 
         had_jobs = bool(self._jobs)
+        if not self._analysis_available:
+            # No FFprobe: container ticks alone cannot be verified, so mark the
+            # inputs settled (ticked containers then show "inspection failed").
+            for item in new_items:
+                item.analyzed = True
         self._inputs.extend(new_items)
+        if self._analysis_available:
+            self._schedule_probes(new_items)
         self._refresh_plan(reset_status=True)
         if not had_jobs:
             # Rows are reused in place on later changes, so only jump to the
@@ -1098,6 +1152,106 @@ class StereoFitApp(_AppRoot):
             self._set_idle_status()
         else:
             self._set_status(" ".join(parts), theme.TEXT_SOFT)
+
+    # --------------------------------------------------- background analysis
+    def _schedule_probes(self, items: Sequence[InputFile]) -> None:
+        """Queue newly added files for background FFprobe inspection."""
+        if not self._analysis_available or not items:
+            return
+        if self._probe_executor is None:
+            self._probe_executor = ThreadPoolExecutor(
+                max_workers=self._probe_workers,
+                thread_name_prefix="stereofit-probe",
+            )
+        submitted = False
+        for item in items:
+            if not item.needs_analysis:
+                continue
+            key = dedupe_key(item.path)
+            if key in self._probe_pending_keys:
+                continue
+            self._probe_pending_keys.add(key)
+            self._probe_executor.submit(self._probe_one, key, item.path)
+            submitted = True
+        if (
+            submitted
+            and self._probe_poll_after_id is None
+            and not self._closing
+        ):
+            self._probe_poll_after_id = self.after(PROBE_POLL_MS, self._poll_probe_results)
+
+    def _probe_one(self, key: str, path: Path) -> None:
+        """Worker-thread body: never touches Tk, only puts a result on a queue."""
+        try:
+            if self._probe_media_fn is not None:
+                info = self._probe_media_fn(path)
+            else:
+                info = probe_media_file(self._tools.ffprobe, path)
+            if not isinstance(info, MediaInfo):
+                info = MediaInfo(probe_error="The media probe returned an unexpected result.")
+        except Exception as exc:  # pragma: no cover - defensive
+            LOGGER.exception("Probe worker failed for %s", path)
+            info = MediaInfo(probe_error=f"{type(exc).__name__}: {exc}")
+        self._probe_results.put((key, info))
+
+    def _poll_probe_results(self) -> None:
+        self._probe_poll_after_id = None
+        if self._closing:
+            return
+        by_key = {dedupe_key(item.path): item for item in self._inputs}
+        changed = False
+        processed = 0
+        while processed < 500:
+            try:
+                key, info = self._probe_results.get_nowait()
+            except queue.Empty:
+                break
+            processed += 1
+            self._probe_pending_keys.discard(key)
+            item = by_key.get(key)
+            if item is not None and not item.analyzed:
+                item.info = info if info.readable else None
+                item.analyzed = True
+                changed = True
+
+        if self._probe_pending_keys:
+            if changed:
+                self._update_probe_progress_status()
+            if not self._closing:
+                self._probe_poll_after_id = self.after(
+                    PROBE_POLL_MS, self._poll_probe_results
+                )
+        elif changed:
+            # All queued files are inspected: replace CHECK placeholders with
+            # the real, codec-aware plan in place.
+            self._refresh_plan(reset_status=True)
+
+    def _update_probe_progress_status(self) -> None:
+        if self._closing or self._busy:
+            return
+        total = len(self._inputs)
+        if not total:
+            return
+        checked = sum(1 for item in self._inputs if item.analyzed)
+        self._set_status(
+            f"Analyzing encodings… {checked} of {total} file"
+            f"{'s' if total != 1 else ''} checked.",
+            theme.BLUE,
+        )
+
+    def _shutdown_probes(self) -> None:
+        if self._probe_poll_after_id is not None:
+            try:
+                self.after_cancel(self._probe_poll_after_id)
+            except Exception:
+                pass
+            self._probe_poll_after_id = None
+        if self._probe_executor is not None:
+            try:
+                self._probe_executor.shutdown(wait=False, cancel_futures=True)
+            except Exception:
+                pass
+            self._probe_executor = None
 
     def _remove_input(self, job_id: int) -> None:
         if self._busy:
@@ -1166,28 +1320,54 @@ class StereoFitApp(_AppRoot):
             self._set_status(f"Could not open the output folder: {exc}", theme.RED)
 
     # ------------------------------------------------------- compatibility UI
-    def _formats_for_current_tab(self) -> Tuple[Tuple[str, ...], str]:
-        if self._compat_tab == "audio":
-            return self._rules.audio_formats, self._rules.target_audio
-        return self._rules.video_formats, self._rules.target_video
+    def _current_kind(self) -> MediaKind:
+        return MediaKind.AUDIO if self._compat_tab == "audio" else MediaKind.VIDEO
 
-    def _target_for_current_tab(self) -> str:
-        return self._rules.target_audio if self._compat_tab == "audio" else self._rules.target_video
+    def _current_locked_ids(self) -> Set[str]:
+        kind = self._current_kind()
+        if self._compat_view == "containers":
+            return {self._rules.target_for(kind)}
+        return set(self._rules.required_codecs_for(kind))
 
-    def _compat_set_for_current_tab(self) -> Set[str]:
-        return (
-            self._prefs.compatible_audio
-            if self._compat_tab == "audio"
-            else self._prefs.compatible_video
+    def _compat_items(self) -> Tuple[List[Tuple[str, str]], Set[str], Set[str], str]:
+        """Return ``(items, selected_ids, locked_ids, right_label)`` for the active view.
+
+        ``items`` is a list of ``(id, checkbox_label)``.  The selected set is the
+        live preference set, so ticking a checkbox mutates it directly.
+        """
+        kind = self._current_kind()
+        if self._compat_view == "containers":
+            ids = self._rules.formats_for(kind)
+            selected = (
+                self._prefs.compatible_audio
+                if kind is MediaKind.AUDIO
+                else self._prefs.compatible_video
+            )
+            target = self._rules.target_for(kind)
+            items = [(ext, ext.upper()) for ext in ids]
+            return items, selected, {target}, f"Output · {target.upper()}"
+
+        selected = (
+            self._prefs.compatible_audio_codecs
+            if kind is MediaKind.AUDIO
+            else self._prefs.compatible_video_codecs
         )
+        ids = self._rules.codecs_for(kind)
+        locked = set(self._rules.required_codecs_for(kind))
+        specs = self._rules.codec_specs(kind)
+        items = [(spec.id, spec.label) for spec in specs]
+        locked_names = [codec_short(kind, codec_id) for codec_id in ids if codec_id in locked]
+        return items, selected, locked, "Locked · " + " + ".join(locked_names)
 
     def _rebuild_compat_list(self) -> None:
         for child in list(self.compat_list.winfo_children()):
             child.destroy()
         self._compat_vars = {}
         self._compat_checks = {}
-        formats, target = self._formats_for_current_tab()
-        compatible = self._compat_set_for_current_tab()
+        self._compat_codec_vars = {}
+        self._compat_codec_checks = {}
+        items, compatible, locked, _right_label = self._compat_items()
+        containers = self._compat_view == "containers"
 
         for column in (0, 1):
             try:
@@ -1196,17 +1376,21 @@ class StereoFitApp(_AppRoot):
                 pass
 
         busy = self._busy
-        for index, ext in enumerate(formats):
-            is_target = ext == target
-            selected = is_target or ext in compatible
+        for index, (item_id, label) in enumerate(items):
+            is_locked = item_id in locked
+            selected = is_locked or item_id in compatible
             variable = tk.BooleanVar(master=self, value=selected)
+            if containers:
+                command = lambda ext=item_id: self._on_tick(ext)
+            else:
+                command = lambda codec_id=item_id: self._on_codec_tick(codec_id)
             checkbox = ctk.CTkCheckBox(
                 self.compat_list,
-                text=ext.upper(),
+                text=label,
                 variable=variable,
                 onvalue=True,
                 offvalue=False,
-                command=lambda item=ext: self._on_tick(item),
+                command=command,
                 checkbox_width=20,
                 checkbox_height=20,
                 corner_radius=6,
@@ -1214,11 +1398,11 @@ class StereoFitApp(_AppRoot):
                 fg_color=theme.ACCENT,
                 hover_color=theme.ACCENT_HOVER,
                 checkmark_color=theme.ACCENT_TEXT,
-                border_color=theme.ACCENT if is_target else theme.BORDER_HOVER,
-                text_color=theme.ACCENT if is_target else theme.TEXT,
-                text_color_disabled=theme.ACCENT if is_target else theme.TEXT_SOFT,
+                border_color=theme.ACCENT if is_locked else theme.BORDER_HOVER,
+                text_color=theme.ACCENT if is_locked else theme.TEXT,
+                text_color_disabled=theme.ACCENT if is_locked else theme.TEXT_SOFT,
                 font=self.fonts.check,
-                state="disabled" if (busy or is_target) else "normal",
+                state="disabled" if (busy or is_locked) else "normal",
             )
             checkbox.grid(
                 row=index // 2,
@@ -1227,37 +1411,52 @@ class StereoFitApp(_AppRoot):
                 padx=(8, 2),
                 pady=4,
             )
-            self._compat_vars[ext] = variable
-            self._compat_checks[ext] = checkbox
+            if containers:
+                self._compat_vars[item_id] = variable
+                self._compat_checks[item_id] = checkbox
+            else:
+                self._compat_codec_vars[item_id] = variable
+                self._compat_codec_checks[item_id] = checkbox
 
         self._update_compat_labels()
         self._scroll_to_top(self.compat_list)
 
     def _update_compat_labels(self) -> None:
-        formats, target = self._formats_for_current_tab()
-        compatible = self._compat_set_for_current_tab()
-        ticked = len((set(formats) & set(compatible)) | {target})
-        self.compat_count_label.configure(text=f"{ticked} of {len(formats)} ticked")
-        self.compat_target_label.configure(text=f"Output · {target.upper()}")
+        items, compatible, locked, right_label = self._compat_items()
+        ticked = sum(
+            1 for item_id, _label in items if item_id in locked or item_id in compatible
+        )
+        self.compat_count_label.configure(text=f"{ticked} of {len(items)} ticked")
+        self.compat_target_label.configure(text=right_label)
 
     def _on_compat_tab(self, value: str) -> None:
         if self._busy:
             return
-        new_tab = "audio" if value.lower() == "audio" else "video"
-        self._compat_tab = new_tab
+        self._compat_tab = "audio" if value.lower() == "audio" else "video"
+        self._rebuild_compat_list()
+
+    def _on_compat_view(self, value: str) -> None:
+        if self._busy:
+            return
+        self._compat_view = "encodings" if value.lower().startswith("enc") else "containers"
         self._rebuild_compat_list()
 
     def _on_tick(self, ext: str) -> None:
-        if self._busy:
+        """Handle a container-format checkbox."""
+        if self._busy or self._compat_view != "containers":
             return
-        formats, target = self._formats_for_current_tab()
+        kind = self._current_kind()
+        formats = self._rules.formats_for(kind)
+        target = self._rules.target_for(kind)
         if ext == target or ext not in formats:
             return
         variable = self._compat_vars.get(ext)
         if variable is None:
             return
         selected = bool(variable.get())
-        compatible = self._compat_set_for_current_tab()
+        compatible = (
+            self._prefs.compatible_audio if kind is MediaKind.AUDIO else self._prefs.compatible_video
+        )
         if selected:
             compatible.add(ext)
         else:
@@ -1267,11 +1466,40 @@ class StereoFitApp(_AppRoot):
         self._refresh_plan(reset_status=True)
         self._save_prefs()
 
+    def _on_codec_tick(self, codec_id: str) -> None:
+        """Handle a video/audio encoding-family checkbox."""
+        if self._busy or self._compat_view != "encodings":
+            return
+        kind = self._current_kind()
+        if codec_id not in self._rules.codecs_for(kind):
+            return
+        if self._rules.is_required_codec(kind, codec_id):
+            return
+        variable = self._compat_codec_vars.get(codec_id)
+        if variable is None:
+            return
+        selected = bool(variable.get())
+        compatible = (
+            self._prefs.compatible_audio_codecs
+            if kind is MediaKind.AUDIO
+            else self._prefs.compatible_video_codecs
+        )
+        if selected:
+            compatible.add(codec_id)
+        else:
+            compatible.discard(codec_id)
+        compatible.update(self._rules.required_codecs_for(kind))
+        self._update_compat_labels()
+        self._refresh_plan(reset_status=True)
+        self._save_prefs()
+
     def _reset_ticks(self) -> None:
         if self._busy:
             return
         self._prefs.compatible_video = set(self._rules.default_video_compatible)
         self._prefs.compatible_audio = set(self._rules.default_audio_compatible)
+        self._prefs.compatible_video_codecs = set(self._rules.default_video_codecs_compatible)
+        self._prefs.compatible_audio_codecs = set(self._rules.default_audio_codecs_compatible)
         self._rebuild_compat_list()
         self._refresh_plan(reset_status=True)
         if self._save_prefs():
@@ -1291,12 +1519,14 @@ class StereoFitApp(_AppRoot):
             if self._prefs.audio_only:
                 self._set_status(
                     "Audio only is on — video files are stripped to "
-                    f"{self._rules.target_audio.upper()}; ticked audio formats are copied.",
+                    f"{self._rules.target_audio.upper()}; ticked audio containers and "
+                    "encodings are copied.",
                     theme.TEXT_SOFT,
                 )
             else:
                 self._set_status(
-                    "Audio only is off — ticked video formats are copied unchanged.",
+                    "Audio only is off — ticked video containers and encodings are "
+                    "copied unchanged.",
                     theme.TEXT_SOFT,
                 )
 
@@ -1313,10 +1543,13 @@ class StereoFitApp(_AppRoot):
         ):
             button.configure(state=state)
         self.compat_tab.configure(state=state)
+        self.compat_view.configure(state=state)
         self.audio_check.configure(state=state)
-        target = self._target_for_current_tab()
-        for ext, checkbox in self._compat_checks.items():
-            checkbox.configure(state="disabled" if (busy or ext == target) else "normal")
+        locked = self._current_locked_ids()
+        for item_id, checkbox in self._compat_checks.items():
+            checkbox.configure(state="disabled" if (busy or item_id in locked) else "normal")
+        for codec_id, checkbox in self._compat_codec_checks.items():
+            checkbox.configure(state="disabled" if (busy or codec_id in locked) else "normal")
         for row in self._input_rows:
             row.set_busy(busy)
         self._update_clear_state()
@@ -1338,6 +1571,9 @@ class StereoFitApp(_AppRoot):
             )
             return
         if not self._jobs:
+            return
+        if analysis_count(self._jobs) > 0:
+            self._set_idle_status()
             return
 
         # The plan is refreshed whenever inputs, ticks, Audio only or the
@@ -1573,6 +1809,7 @@ class StereoFitApp(_AppRoot):
             except Exception:
                 pass
             self._poll_after_id = None
+        self._shutdown_probes()
         try:
             self.destroy()
         except Exception:

@@ -379,6 +379,10 @@ class ConversionEngine:
         if not jobs:
             summary.elapsed = time.monotonic() - started
             return summary
+        if any(job.action is Action.ANALYZE for job in jobs):
+            raise ConversionSetupError(
+                "Cannot start conversion while files are still being analyzed."
+            )
 
         try:
             for job in jobs:
@@ -488,7 +492,11 @@ class ConversionEngine:
             raise _JobFailure("Input file no longer exists.")
         if self._cancel_event.is_set():
             raise CancelledError()
-        duration = probe_duration(self.tools.ffprobe, job.input_path)
+        duration = job.media_duration
+        if duration is None or duration <= 0 or duration != duration:
+            # Jobs planned without an add-time probe (for example from the core
+            # API) still get progress reporting via a quick FFprobe call.
+            duration = probe_duration(self.tools.ffprobe, job.input_path)
         if self._cancel_event.is_set():
             raise CancelledError()
 

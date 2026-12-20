@@ -11,36 +11,54 @@ track and saves audio instead.
 
 ![StereoFit main window](docs/screenshots/main.png)
 
-*The compatibility ticks come from a blacklist loaded at start. Ticked formats
-are copied unchanged; unticked formats are converted.*
+*Containers and encodings each have their own compatibility list. Defaults
+come from the blacklist loaded at start; rows explain why a file will be
+converted, and files are copied unchanged only when both layers pass.*
+
+![StereoFit encodings view](docs/screenshots/encodings.png)
+
+*The **Encodings** view lists the actual audio/video codec families. Here
+`MPEG-4 / DivX` was ticked in addition to `H.264 / AVC`, so a ticked MP4 with
+MPEG-4 video is kept instead of converted.*
 
 ![StereoFit with Audio only enabled](docs/screenshots/audio-only.png)
 
 *With **Audio only** on, every video is stripped to MP3 and the compatibility
-panel switches to audio formats.*
+panel switches to the Audio tab, where both audio containers and audio
+encodings have ticks.*
 
 ## Features
 
 - **Drag and drop** files or whole folders onto the input pane (left). Folders
   are scanned recursively, including paths with spaces and non-ASCII names.
   **Add files** and **Add folder** buttons do the same without drag and drop.
-- **Only incompatible files are converted.** Every format has a tick when it is
-  considered compatible. Ticked files are copied byte-for-byte; unticked files
-  are converted. The plan updates live as you change ticks, before anything is
-  written.
+- **Containers *and* encodings are checked.** MP4 is only a container: an MP4
+  with H.264 + AAC can pass through, while an MP4 containing HEVC or AC-3 is
+  converted. Each added file is inspected with FFprobe for its primary video
+  and audio encodings, pixel format, resolution, frame rate and audio layout.
+  Every container format and every encoding family has a tick; a file is copied
+  byte-for-byte only when both layers are compatible. The plan updates live as
+  ticks change, before anything is written.
+- **Background analysis.** Added files immediately appear as `CHECK` rows while
+  a small worker pool probes them in parallel. Convert is disabled until every
+  file has been checked, so a conversion never starts from an incomplete plan.
 - **Audio only checkbox** strips the video part. Video files become MP3 even
-  when their container (for example MP4) is normally ticked; already-compatible
-  audio files such as MP3 and WAV pass through. The compatibility panel switches
+  when their container and encodings (for example MP4 with H.264 + AAC) are
+  normally ticked; already-compatible audio inputs such as MP3 and WAV pass
+  through when their encoding is ticked too. The compatibility panel switches
   to the Audio tab automatically.
 - **Blacklist loaded at start.** The bundled
   [`stereofit/data/blacklist.json`](stereofit/data/blacklist.json) marks known
-  incompatible video and audio formats as unticked. The app header shows
-  `Blacklist loaded · 42 unticked`; the formats list shows a tick for every
-  compatible format and locks the output format ticked.
+  incompatible video/audio containers and encoding families as unticked. The
+  app header shows `Blacklist loaded · 64 unticked`; each list shows a tick
+  for every compatible choice and locks the output-required containers and
+  encodings (`MP4`, `H.264`, `AAC`, `MP3`) ticked.
 - **Two clear panes.** The left pane lists each input with its format badge,
-  origin folder and planned action (`KEEP`, `CONVERT`, or `AUDIO`). The right
+  origin folder and planned action (`KEEP`, `CONVERT`, `AUDIO`, or `CHECK`
+  while analyzing). Conversions show a short reason such as `HEVC unticked`
+  or `AC-3 unticked`, so it is clear why an MP4 is being converted. The right
   pane shows the destination folder and every planned output with live
-  `Ready` / percentage / `Done` / `Failed` / `Cancelled` status.
+  `Checking` / `Ready` / percentage / `Done` / `Failed` / `Cancelled` status.
 - **Safe bulk processing.** Jobs run sequentially in a background thread with
   per-file and overall progress. Failures are reported per file and the batch
   continues. **Cancel** (or `Esc`) stops FFmpeg and removes partial files.
@@ -50,10 +68,11 @@ panel switches to audio formats.*
   1920x1080 screen, can be maximized to fill 1080p, and re-fits row text when
   resized down to 1180x720. A custom dark theme and generated app icon keep it
   readable without relying on the system theme.
-- **Remembers your stereo.** Compatibility ticks, the Audio only flag and the
-  output folder are saved per user. Saved ticks only apply while the blacklist
-  is unchanged, so updating the blacklist starts cleanly from the new defaults.
-  **Reset ticks** restores the blacklist defaults at any time.
+- **Remembers your stereo.** Container and encoding ticks, the Audio only flag
+  and the output folder are saved per user. Saved ticks only apply while the
+  blacklist is unchanged, so updating the blacklist starts cleanly from the new
+  defaults. **Reset ticks** restores the blacklist defaults for both layers at
+  any time.
 - **Graceful fallbacks.** If `tkinterdnd2` cannot load, the app still works
   with the browse buttons and shows a "Drag & drop unavailable" chip. If FFmpeg
   is missing, the header chip turns red, conversion is disabled and the footer
@@ -181,16 +200,25 @@ including the GPLv3 notice and source information for the FFmpeg build.
    on the left. Or use **Add files** / **Add folder**. Dropped folders are
    scanned recursively; hidden folders, recycle-bin folders, unsupported files
    and the output folder itself are skipped.
-2. **Check the plan** — each input row shows what will happen: `KEEP` (copied
-   unchanged), `CONVERT` (converted to MP4 or MP3, depending on whether it is
-   video or audio) or `AUDIO` (video track removed, saved as MP3). The output
-   pane on the right lists every planned filename. Use the small `×` on a row
-   to remove an input, or **Clear** to empty the queue.
-3. **Adjust compatibility** — in the **Compatibility** card, choose the
-   **Video** or **Audio** tab and tick every format your stereo can really
-   play. Formats loaded as incompatible from the blacklist start unticked.
-   The output format (`MP4` in the Video tab, `MP3` in the Audio tab) is always
-   ticked and locked. **Reset ticks** returns to the blacklist defaults.
+2. **Check the plan** — added files briefly show `CHECK` / `Checking` while
+   FFprobe inspects their encodings in the background. Once every file is
+   checked, each input row shows its action: `KEEP` (copied unchanged),
+   `CONVERT` (converted to MP4 or MP3, depending on whether it is video or
+   audio) or `AUDIO` (video track removed, saved as MP3). Converted rows include
+   a reason such as `MKV unticked`, `HEVC unticked`, `AC-3 unticked` or
+   `over 1080p`. The output pane on the right lists every planned filename. Use
+   the small `×` on a row to remove an input, or **Clear** to empty the queue.
+3. **Adjust compatibility** — the **Compatibility** card has two selectors.
+   The top one chooses **Video** or **Audio**; the second chooses **Containers**
+   (extension-level formats such as MP4, MKV, FLAC) or **Encodings** (the
+   codec families inside them, such as H.264, HEVC, AAC, AC-3 or FLAC). Tick
+   everything your stereo can really play in both views. For example, simply
+   ticking **AVI** is not enough for an AVI containing MPEG-4 Part 2 video and
+   MP3 audio: also tick **MPEG-4 / DivX** under Video → Encodings. Output
+   formats (`MP4`, `MP3`) and output-required encodings (`H.264 / AVC`,
+   `AAC`, `MP3`) are always ticked and locked; `PCM / WAV` starts ticked so WAV
+   files pass through. **Reset ticks** returns all four lists to the blacklist
+   defaults.
 4. **Choose the destination** — the **Output files** card shows the destination
    under `SAVE TO`. Use **Change…** to pick another folder or drive (for
    example a USB stick) and **Open** to open it in your file manager. The
@@ -206,12 +234,18 @@ conversion when idle, and `Esc` cancels a running conversion.
 
 ### What happens to each file?
 
+A file passes through (is copied unchanged) only when **its container, every
+primary encoding inside it, and the safety limits below** are all compatible.
+Otherwise it is converted.
+
 | Input | Normal mode | Audio only |
 | --- | --- | --- |
-| Ticked video format (MP4 by default) | Copied unchanged | Converted to MP3, video stripped |
-| Unticked video format (MKV, AVI, MOV, …) | Converted to MP4 | Converted to MP3, video stripped |
-| Ticked audio format (MP3, WAV by default) | Copied unchanged | Copied unchanged |
-| Unticked audio format (FLAC, OGG, M4A, …) | Converted to MP3 | Converted to MP3 |
+| Ticked video container + ticked video/audio encodings within limits (e.g. MP4 with H.264 + AAC, ≤1080p, ≤30 fps, 8-bit 4:2:0, stereo ≤48 kHz) | Copied unchanged | Converted to MP3, video stripped |
+| Ticked video container but unticked/unsupported encoding or over a limit (e.g. MP4 with HEVC, AC-3, 10-bit video, 4K or 60 fps) | Converted to MP4 (H.264 + AAC) | Converted to MP3, video stripped |
+| Unticked video container (MKV, AVI, MOV, …) | Converted to MP4 | Converted to MP3, video stripped |
+| Ticked audio container + ticked audio encoding within limits (MP3, or WAV with PCM by default) | Copied unchanged | Copied unchanged |
+| Ticked audio container with unticked encoding or unsupported layout (e.g. WAV with 5.1 PCM, FLAC after ticking FLAC container only) | Converted to MP3 | Converted to MP3 |
+| Unticked audio container (FLAC, OGG, M4A, …) | Converted to MP3 | Converted to MP3 |
 
 Compatible files are **copied**, not moved, so the originals stay where they
 are. Compatible files that already live in the output folder are left in place
@@ -219,22 +253,99 @@ and shown as already present. Changing ticks, Audio only or the output folder
 re-plans the queue and resets the statuses so the preview always matches what
 will happen next.
 
+### How compatibility is checked
+
+1. **Container:** the extension must be ticked in the active *Containers* list
+   (Video or Audio tab). A target extension (`MP4` for video files, `MP3` for
+   audio files) is always ticked.
+2. **Video encoding:** for inputs with a video stream, the primary
+   non-cover-art video encoding family must be ticked in Video → Encodings.
+   Silent videos and audio-only files are allowed. FFprobe also reports pixel
+   format, width, height and frame rate for the safety limits below.
+3. **Audio encoding:** the primary audio stream must be in the Audio →
+   Encodings ticks. Standalone audio files must have an audio stream; a video
+   file may be silent.
+4. **Pass-through safety limits:** the conversion target is conservative, so a
+   file is only copied when it already fits the same envelope: at most
+   **1920x1080**, **30 fps**, 8-bit 4:2:0 planar video (`yuv420p` or
+   `yuvj420p`; 10/12-bit, 4:2:2 and 4:4:4 are converted), **2 audio channels**
+   and **48 kHz** audio. Unknown frame rate/width/height/pixel-format values
+   are not rejected on their own.
+5. **Unreadable or unknown files:** if FFprobe cannot read a file, or a stream
+   uses an encoding family that is not in the known catalog, the file is marked
+   incompatible (`inspection failed` or `unknown video/audio codec`) and
+   converted. If it is truly corrupt, the conversion fails with FFprobe's error
+   in the output row while the rest of the batch continues.
+
+Cover images embedded in audio files (ID3 `attached_pic`) are ignored, so an
+MP3 with album art is still treated as audio. Only the primary video and audio
+streams are checked; additional audio tracks, subtitles, chapters and metadata
+do not affect pass-through, but they are dropped whenever a file is converted.
+Encoding profiles/levels and bitrates are not checked: H.264 is a single
+family regardless of profile, and bitrate limits are left to the head unit.
+
+Examples:
+
+- **MP4 with H.264 + AAC, 1280x720, 30 fps, stereo 48 kHz:** copied, provided
+  `MP4`, `H.264 / AVC`, `AAC` (and `PCM` does not matter) are ticked.
+- **MP4 with H.265/HEVC + AAC:** converted with reason `HEVC unticked` even
+  though `MP4` is ticked. Tick `H.265 / HEVC` to pass it through unchanged.
+- **MP4 with H.264 + AC-3:** converted with reason `AC-3 unticked`; ticking
+  `AC-3` under Audio → Encodings allows it to pass.
+- **AVI with MPEG-4 Part 2 + MP3:** ticking `AVI` alone is not enough; the
+  MPEG-4 video encoding must be ticked too, otherwise the reason is
+  `MPEG-4 unticked`.
+- **H.264 MP4 at 3840x2160 or 60 fps:** converted with `over 1920x1080` or
+  `over 30 fps` even when H.264 and MP4 are ticked.
+- **WAV with 16-bit stereo PCM:** copied by default (`WAV` and `PCM / WAV`
+  ticked). **WAV with 6-channel PCM:** converted with `over 2 channels`.
+- **FLAC:** both the `FLAC` container and the `FLAC` audio encoding start
+  unticked, so FLAC files are converted to MP3 until you tick both.
+
+### Default codec catalog
+
+- **Video encodings (13):** `H.264 / AVC` starts ticked (locked); `H.265 / HEVC`,
+  `MPEG-4 / DivX` (includes MS MPEG-4 v1–v3), `MPEG-1 / 2`, `H.263`, `VP8`,
+  `VP9`, `AV1`, `WMV / VC-1`, `Motion JPEG`, `ProRes`, `Theora` and
+  `Sorenson Spark` start unticked.
+- **Audio encodings (13):** `AAC` and `MP3` are locked ticked because the output
+  profiles need them; `PCM / WAV` starts ticked for WAV pass-through. `AC-3`,
+  `E-AC-3`, `FLAC`, `Vorbis`, `Opus`, `WMA`, `ALAC`, `DTS`, `AMR` and `MP2`
+  start unticked.
+
+Each checkbox is an encoding family that can cover several FFprobe codec names
+(for example `PCM / WAV` covers `pcm_s16le`, `pcm_s24le`, `pcm_f32le` and
+friends; `WMA` covers WMA v1/v2/Pro/Lossless; `MPEG-4 / DivX` covers
+`mpeg4` and `msmpeg4v*`). Anything FFprobe reports outside the catalog is
+treated as unknown and converted.
+
 ## Compatibility and the blacklist
 
 ### Defaults shipped in `stereofit/data/blacklist.json`
 
-- **Video (25 known):** only `mp4` starts ticked. `m4v`, `mkv`, `avi`, `mov`,
-  `wmv`, `flv`, `webm`, `mpg`, `mpeg`, `mpe`, `m2v`, `ts`, `mts`, `m2ts`, `vob`,
-  `ogv`, `3gp`, `3g2`, `asf`, `divx`, `f4v`, `rm`, `rmvb` and `mxf` are on the
-  blacklist and start unticked.
-- **Audio (20 known):** `mp3` and `wav` start ticked. `flac`, `m4a`, `aac`,
-  `ogg`, `oga`, `opus`, `wma`, `aiff`, `aif`, `alac`, `ac3`, `amr`, `ape`,
-  `mpc`, `wv`, `mka`, `dts` and `caf` are on the blacklist and start unticked.
-- The output formats `mp4` and `mp3` are always treated as compatible.
+- **Video containers (25 known):** only `mp4` starts ticked. `m4v`, `mkv`,
+  `avi`, `mov`, `wmv`, `flv`, `webm`, `mpg`, `mpeg`, `mpe`, `m2v`, `ts`, `mts`,
+  `m2ts`, `vob`, `ogv`, `3gp`, `3g2`, `asf`, `divx`, `f4v`, `rm`, `rmvb` and
+  `mxf` are on the blacklist and start unticked.
+- **Audio containers (20 known):** `mp3` and `wav` start ticked. `flac`, `m4a`,
+  `aac`, `ogg`, `oga`, `opus`, `wma`, `aiff`, `aif`, `alac`, `ac3`, `amr`,
+  `ape`, `mpc`, `wv`, `mka`, `dts` and `caf` are on the blacklist and start
+  unticked.
+- **Video encodings (13 known):** only `h264` starts ticked. `hevc`, `mpeg4`,
+  `mpeg2`, `h263`, `vp8`, `vp9`, `av1`, `wmv`, `mjpeg`, `prores`, `theora` and
+  `flv1` start unticked.
+- **Audio encodings (13 known):** `aac`, `mp3` and `pcm` start ticked. `ac3`,
+  `eac3`, `flac`, `vorbis`, `opus`, `wma`, `alac`, `dts`, `amr` and `mp2`
+  start unticked.
+- The output formats `mp4` and `mp3` and output-required encodings `h264`,
+  `aac` and `mp3` are always treated as compatible; their checkboxes are
+  locked ticked. That makes 24 + 18 + 12 + 10 = **64 boxes unticked** on a
+  fresh start.
 
 These are deliberately conservative defaults for an unknown head unit, not a
-claim about every stereo. Tick formats your unit actually plays (many stereos
-handle AVI or M4V, for example) and StereoFit will stop converting them.
+claim about every stereo. Tick the containers and encodings your unit actually
+plays (many stereos handle AVI with MPEG-4, or HEVC in MP4, for example) and
+StereoFit will stop converting those files.
 
 ### Editing or supplying a blacklist
 
@@ -249,23 +360,39 @@ The blacklist is a small JSON file loaded at startup:
   "video_formats": ["mp4", "m4v", "mkv", "avi"],
   "incompatible_video": ["m4v", "mkv", "avi"],
   "audio_formats": ["mp3", "wav", "flac"],
-  "incompatible_audio": ["flac"]
+  "incompatible_audio": ["flac"],
+  "video_codecs": ["h264", "hevc", "mpeg4", "av1"],
+  "incompatible_video_codecs": ["hevc", "mpeg4", "av1"],
+  "audio_codecs": ["aac", "mp3", "pcm", "ac3", "flac"],
+  "incompatible_audio_codecs": ["ac3", "flac"]
 }
 ```
 
-- `video_formats` / `audio_formats` are the extensions StereoFit recognises
-  and shows in the two tabs. Extensions are case-insensitive; a leading dot is
-  accepted and stripped.
-- `incompatible_video` / `incompatible_audio` are the known-bad formats. They
-  start unticked. Every other known format starts ticked. Blacklisted entries
-  that are missing from the `*_formats` list are added automatically so they are
-  still recognised.
+- `video_formats` / `audio_formats` are the container extensions StereoFit
+  recognises and shows under **Containers**. Extensions are case-insensitive;
+  a leading dot is accepted and stripped.
+- `incompatible_video` / `incompatible_audio` are the known-bad containers.
+  They start unticked. Every other known container starts ticked. Blacklisted
+  entries that are missing from the `*_formats` list are added automatically so
+  they are still recognised.
+- `video_codecs` / `audio_codecs` list the encoding families shown under
+  **Encodings**. Valid ids are the catalog ids listed above (`h264`, `hevc`,
+  `mpeg4`, `av1`, … for video; `aac`, `mp3`, `pcm`, `ac3`, `flac`, … for
+  audio). A raw FFprobe codec name is mapped to its family via
+  `stereofit/codecs.py`.
+- `incompatible_video_codecs` / `incompatible_audio_codecs` are the known-bad
+  encoding families; they start unticked. Blacklisted ids and required output
+  codecs are added to the known lists automatically if omitted. An unknown
+  codec id in any of these four lists is a validation error that names the
+  offending entry and lists the known ids.
 - `target_video` and `target_audio` name the output containers. The defaults
   are `mp4` and `mp3`; the encoded streams are always H.264/AAC video and MP3
   audio, so leave the targets as `mp4` and `mp3` unless you know another
   container accepts those streams. The interface labels follow these targets.
-- An extension may not appear in both the video and audio lists, and a target
-  can never be blacklisted (it is silently removed from the blacklist).
+- An extension may not appear in both the video and audio container lists, and
+  a target can never be blacklisted (it is silently removed from the list).
+  Required output codecs (`h264`, `aac`, `mp3`) are likewise always removed
+  from the codec blacklists.
 - Invalid JSON, missing keys, empty format lists, invalid extension strings or
   unsupported schema versions stop the app with a clear error rather than
   silently misbehaving.
@@ -277,18 +404,19 @@ python -m stereofit --blacklist /path/to/my-stereo-blacklist.json
 ```
 
 or edit `stereofit/data/blacklist.json` in a checkout. The header chip always
-reports how many formats were loaded as unticked.
+reports how many container and encoding checkboxes were loaded as unticked.
 
 ### Saved ticks vs. blacklist defaults
 
 At startup StereoFit computes the default ticks from the blacklist, then looks
-for saved preferences in `settings.json`. Saved ticks are applied **only if the
-blacklist fingerprint (a SHA-256 of the normalized rules) still matches**.
-Changing the blacklist therefore starts everyone from the new defaults instead
-of keeping stale ticks. The Audio only flag and output folder are independent
-of the blacklist and are always restored. Use **Reset ticks** to go back to the
-blacklist defaults for the current rules; the saved file also stores which
-formats were ticked and the last output folder.
+for saved preferences in `settings.json`. Saved ticks for all four lists
+(containers and encodings, video and audio) are applied **only if the blacklist
+fingerprint (a SHA-256 of the normalized rules, including codec lists) still
+matches**. Changing the blacklist therefore starts everyone from the new
+defaults instead of keeping stale ticks. The Audio only flag and output folder
+are independent of the blacklist and are always restored. Use **Reset ticks**
+to go back to the blacklist defaults for the current rules; the saved file also
+stores which containers and encodings were ticked and the last output folder.
 
 ## Output behaviour
 
@@ -350,13 +478,16 @@ archival quality. The profile lives in `stereofit/ffmpeg_backend.py`.
   to stereo by FFmpeg's default downmix.
 
 The **Audio only** checkbox uses the audio profile for every video input and
-for unticked audio formats.
+for audio inputs whose container or encoding is unticked; compatible audio
+inputs pass through unchanged.
 
-> **Extension-based validation.** Ticked formats are trusted by extension and
-> container, not probed for codec details: a ticked MP4 is copied as-is even if
-> it happens to contain an unusual codec. StereoFit converts *formats*, not
-> individual codec streams inside a trusted container. Conversely, the output
-> `MP4`/`MP3` ticks are locked because they are the formats StereoFit produces.
+> **Container + encoding validation.** An extension only names a container.
+> Every added file is probed with FFprobe, and ticked containers are trusted
+> only when their primary encodings are ticked as well and fit the pass-through
+> limits (≤1920x1080, ≤30 fps, 8-bit 4:2:0, stereo, ≤48 kHz). Codec
+> profiles/levels and bitrates are not inspected, and only primary streams are
+> considered. The output `MP4`/`MP3` containers and `H.264`/`AAC`/`MP3`
+> encodings are locked ticked because they are what StereoFit produces.
 
 ## Development
 
@@ -380,30 +511,52 @@ The interface is tested against CustomTkinter 5.2.2 and 6.0.0. The app forces
 CustomTkinter's polygon drawing method, which avoids speckled rounded corners
 on X11/Tk 8.6.
 
+### GitHub Actions
+
+The workflow in `.github/workflows/tests.yml` is **manual-only** and runs a
+single job on Python 3.11: full test suite under Xvfb, AppImage build and
+artifact upload. This repository is private, and automatic workflow runs on
+private repositories consume the account's included Actions minutes, so pushes
+do not trigger it. To run it, open **Actions → CI (manual) → Run workflow**.
+Running the same commands locally costs nothing:
+
+```bash
+xvfb-run -a python -m pytest -q
+scripts/build_appimage.sh --clean
+```
+
+If the repository becomes public, standard GitHub-hosted runners are free for
+public repositories and `push` / `pull_request` triggers can be added back
+under `on:`.
+
 ### Performance notes
 
 File rows are drawn on a single classic Tk canvas each rather than assembled
 from several CustomTkinter widgets, and the two lists update existing rows in
-place. Ticking a format, toggling Audio only or removing one file only redraws
-the rows whose content actually changed; rows are never recreated wholesale.
-Adding hundreds of files therefore takes a fraction of a second instead of
-several seconds, and file-copy progress events are throttled so large copies
-cannot flood the UI event queue.
+place. Ticking a container or encoding, toggling Audio only or removing one
+file only redraws the rows whose content actually changed; rows are never
+recreated wholesale. Adding hundreds of files is fast, and the encodings are
+then inspected by a small background worker pool of FFprobe processes. Rows
+show `CHECK` until analysis finishes and the plan is applied in one in-place
+pass; Convert stays disabled during that window. File-copy progress events are
+throttled so large copies cannot flood the UI event queue.
 
 Project layout:
 
 ```
 stereofit/
-  app.py              CustomTkinter window, drag and drop, threading, wiring
-  ui.py               Rows, pills, empty states and other reusable widgets
+  app.py              CustomTkinter window, drag and drop, analysis, wiring
+  ui.py               Canvas rows, pills, empty states and reusable widgets
   theme.py            Colours, fonts, icon path
+  codecs.py           Encoding families and FFprobe-name mappings
+  media.py            FFprobe inspection and MediaInfo dataclasses
   compatibility.py    Blacklist loading, validation and compatibility rules
   scanner.py          Drop/file/folder scanning and de-duplication
-  planner.py          Actions, output naming and collision resolution
+  planner.py          Codec/limit checks, actions, output naming and collisions
   ffmpeg_backend.py   FFmpeg/ffprobe discovery, commands, engine and safe copy
   settings.py         Per-user settings and fingerprint-aware preferences
   models.py           Shared dataclasses and enums
-  data/blacklist.json Shipped defaults loaded at startup
+  data/blacklist.json Shipped container and encoding defaults loaded at startup
   assets/             Generated app icon
 packaging/
   requirements-appimage.txt  Pinned runtime packages bundled in the AppImage
@@ -420,8 +573,17 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines and
 
 ## Known limitations and ideas
 
-- Compatibility is checked per extension, as described above; individual codecs
-  inside ticked containers are not inspected.
+- Compatibility checks the container, the primary video/audio encoding
+  families, pixel format class, resolution, frame rate, channel count and
+  sample rate, as described above. It does not inspect codec profile/level
+  details (for example High vs Baseline H.264), bitrate, variable-frame-rate
+  behaviour, or secondary audio/subtitle streams. A ticked MP4 containing
+  unusual H.264 parameters within the size/fps limits will therefore pass
+  through; tick only the containers and encodings you have verified.
+- Pass-through safety limits mirror the conversion target (1920x1080, 30 fps,
+  8-bit 4:2:0, stereo, 48 kHz) and are not user-configurable in the UI yet.
+  Lower-resolution-only head units would still need their H.264 files
+  re-encoded by unticking something or using a different profile.
 - Output is flattened; folder structure from the source is not preserved.
 - One FFmpeg job runs at a time. Converted video is fixed to 30 fps and at most
   1920x1080; there are no quality, bitrate or output-resolution controls in the

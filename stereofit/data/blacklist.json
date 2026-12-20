@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "description": "Default compatibility blacklist for StereoFit. Extensions under incompatible_video and incompatible_audio start unticked in the app and are converted. Everything else starts ticked and is copied unchanged. The target formats (mp4 and mp3) are always ticked. Ticks can be changed in the app or by editing this file.",
+  "description": "Default compatibility blacklist for StereoFit. Compatibility has two layers: container extensions (video_formats / audio_formats) and the encodings inside them (video_codecs / audio_codecs). Anything listed under an incompatible_* key starts unticked in the app; unticked containers or encodings are converted. Everything else starts ticked. Output-required encodings (H.264, AAC, MP3) and the output formats (mp4, mp3) are always ticked. Besides ticks, pass-through requires at most 1920x1080, 30 fps, 8-bit 4:2:0 video and stereo audio up to 48 kHz.",
   "target_video": "mp4",
   "target_audio": "mp3",
   "video_formats": [
@@ -97,5 +97,61 @@
     "mka",
     "dts",
     "caf"
+  ],
+  "video_codecs": [
+    "h264",
+    "hevc",
+    "mpeg4",
+    "mpeg2",
+    "h263",
+    "vp8",
+    "vp9",
+    "av1",
+    "wmv",
+    "mjpeg",
+    "prores",
+    "theora",
+    "flv1"
+  ],
+  "incompatible_video_codecs": [
+    "hevc",
+    "mpeg4",
+    "mpeg2",
+    "h263",
+    "vp8",
+    "vp9",
+    "av1",
+    "wmv",
+    "mjpeg",
+    "prores",
+    "theora",
+    "flv1"
+  ],
+  "audio_codecs": [
+    "aac",
+    "mp3",
+    "pcm",
+    "ac3",
+    "eac3",
+    "flac",
+    "vorbis",
+    "opus",
+    "wma",
+    "alac",
+    "dts",
+    "amr",
+    "mp2"
+  ],
+  "incompatible_audio_codecs": [
+    "ac3",
+    "eac3",
+    "flac",
+    "vorbis",
+    "opus",
+    "wma",
+    "alac",
+    "dts",
+    "amr",
+    "mp2"
   ]
 }

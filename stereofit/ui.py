@@ -15,7 +15,7 @@ from typing import Callable, Optional, Tuple
 import customtkinter as ctk
 
 from . import theme
-from .models import Job, JobStatus
+from .models import Action, Job, JobStatus
 from .planner import (
     badge_for,
     ellipsize_middle,
@@ -427,7 +427,10 @@ class OutputRow(tk.Canvas):
     def _apply_status(self, status: JobStatus, progress: float, message: str) -> None:
         self._status = status
         if status is JobStatus.PENDING:
-            text, tone = "Ready", "ready"
+            if self.job.action is Action.ANALYZE:
+                text, tone = "Checking", "check"
+            else:
+                text, tone = "Ready", "ready"
         elif status is JobStatus.RUNNING:
             text, tone = f"{max(0, min(100, int(progress * 100)))}%", "running"
         elif status is JobStatus.DONE:

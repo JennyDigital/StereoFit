@@ -23,6 +23,8 @@ def test_defaults_come_from_blacklist(rules: CompatibilityRules, tmp_path: Path)
 
     assert prefs.compatible_video == set(rules.default_video_compatible) == {"mp4"}
     assert prefs.compatible_audio == {"mp3", "wav"}
+    assert prefs.compatible_video_codecs == {"h264"}
+    assert prefs.compatible_audio_codecs == {"aac", "mp3", "pcm"}
     assert prefs.audio_only is False
     assert prefs.output_dir == tmp_path / "Out"
 
@@ -34,6 +36,8 @@ def test_round_trip_saves_ticks_flags_and_output(
     prefs = Preferences(
         compatible_video={"mp4", "mkv"},
         compatible_audio={"mp3", "wav", "flac"},
+        compatible_video_codecs={"h264", "hevc"},
+        compatible_audio_codecs={"aac", "mp3", "flac"},
         audio_only=True,
         output_dir=tmp_path / "USB Stick",
     )
@@ -43,12 +47,16 @@ def test_round_trip_saves_ticks_flags_and_output(
     assert raw["blacklist_fingerprint"] == rules.fingerprint
     assert raw["compatible_video"] == ["mkv", "mp4"]
     assert raw["compatible_audio"] == ["flac", "mp3", "wav"]
+    assert raw["compatible_video_codecs"] == ["h264", "hevc"]
+    assert raw["compatible_audio_codecs"] == ["aac", "flac", "mp3"]
     assert raw["audio_only"] is True
     assert raw["output_dir"] == str(tmp_path / "USB Stick")
 
     loaded = load_preferences(store, rules)
     assert loaded.compatible_video == {"mp4", "mkv"}
     assert loaded.compatible_audio == {"mp3", "wav", "flac"}
+    assert loaded.compatible_video_codecs == {"h264", "hevc"}
+    assert loaded.compatible_audio_codecs == {"aac", "mp3", "flac"}
     assert loaded.audio_only is True
     assert loaded.output_dir == tmp_path / "USB Stick"
 
@@ -60,6 +68,8 @@ def test_changed_blacklist_resets_ticks_but_keeps_other_preferences(
         "blacklist_fingerprint": "outdated-fingerprint",
         "compatible_video": ["mp4", "mkv", "not-a-format"],
         "compatible_audio": ["mp3", "wav", "flac"],
+        "compatible_video_codecs": ["h264", "hevc"],
+        "compatible_audio_codecs": ["aac", "mp3", "flac"],
         "audio_only": True,
         "output_dir": str(tmp_path / "Out"),
     }
@@ -67,6 +77,8 @@ def test_changed_blacklist_resets_ticks_but_keeps_other_preferences(
 
     assert prefs.compatible_video == {"mp4"}
     assert prefs.compatible_audio == {"mp3", "wav"}
+    assert prefs.compatible_video_codecs == {"h264"}
+    assert prefs.compatible_audio_codecs == {"aac", "mp3", "pcm"}
     assert prefs.audio_only is True
     assert prefs.output_dir == tmp_path / "Out"
 
@@ -78,6 +90,8 @@ def test_matching_fingerprint_filters_unknown_and_always_includes_targets(
         "blacklist_fingerprint": rules.fingerprint,
         "compatible_video": ["mkv", "bogus", 42],
         "compatible_audio": ["flac"],
+        "compatible_video_codecs": ["hevc", "bogus", 42],
+        "compatible_audio_codecs": ["flac", "bogus"],
         "audio_only": "yes",  # not a bool -> ignored
         "output_dir": "relative/path",  # not absolute -> ignored
     }
@@ -85,6 +99,8 @@ def test_matching_fingerprint_filters_unknown_and_always_includes_targets(
 
     assert prefs.compatible_video == {"mp4", "mkv"}
     assert prefs.compatible_audio == {"mp3", "flac"}
+    assert prefs.compatible_video_codecs == {"h264", "hevc"}
+    assert prefs.compatible_audio_codecs == {"aac", "mp3", "flac"}
     assert prefs.audio_only is False
     assert prefs.output_dir == tmp_path / "Fallback"
 
@@ -110,6 +126,8 @@ def test_to_saved_always_includes_targets(rules: CompatibilityRules, tmp_path: P
     raw = preferences_to_saved(prefs, rules)
     assert raw["compatible_video"] == ["mp4"]
     assert raw["compatible_audio"] == ["mp3", "wav"]
+    assert raw["compatible_video_codecs"] == ["h264"]
+    assert raw["compatible_audio_codecs"] == ["aac", "mp3"]
 
 
 def test_config_dir_env_override_and_defaults(monkeypatch, tmp_path: Path) -> None:

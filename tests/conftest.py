@@ -59,11 +59,18 @@ class MediaFactory:
         with_audio: bool = True,
         preset: str = "ultrafast",
         crf: Optional[int] = None,
+        vcodec: Optional[str] = None,
+        acodec: Optional[str] = None,
+        channels: Optional[int] = None,
+        sample_rate: Optional[int] = None,
+        pix_fmt: Optional[str] = None,
     ) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
         suffix = path.suffix.lower()
-        vcodec = "mpeg4" if suffix == ".avi" else "libx264"
-        acodec = "libmp3lame" if suffix == ".avi" else "aac"
+        if vcodec is None:
+            vcodec = "mpeg4" if suffix == ".avi" else "libx264"
+        if acodec is None:
+            acodec = "libmp3lame" if suffix == ".avi" else "aac"
         args: List[str] = [
             "-f",
             "lavfi",
@@ -73,12 +80,19 @@ class MediaFactory:
         if with_audio:
             args += ["-f", "lavfi", "-i", f"sine=frequency=440:duration={duration}"]
         args += ["-c:v", vcodec]
-        if vcodec == "libx264":
-            args += ["-preset", preset, "-pix_fmt", "yuv420p"]
+        if vcodec in ("libx264", "libx265"):
+            args += ["-preset", preset, "-pix_fmt", pix_fmt or "yuv420p"]
             if crf is not None:
                 args += ["-crf", str(crf)]
+        elif pix_fmt is not None:
+            args += ["-pix_fmt", pix_fmt]
         if with_audio:
-            args += ["-c:a", acodec, "-shortest"]
+            args += ["-c:a", acodec]
+            if channels is not None:
+                args += ["-ac", str(channels)]
+            if sample_rate is not None:
+                args += ["-ar", str(sample_rate)]
+            args += ["-shortest"]
         args.append(str(path))
         self._run(args)
         return path

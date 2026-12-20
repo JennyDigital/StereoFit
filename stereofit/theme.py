@@ -42,6 +42,7 @@ TONES = {
     "keep": (GREEN_BG, GREEN),
     "convert": (AMBER_BG, AMBER),
     "audio": (PURPLE_BG, PURPLE),
+    "check": (BLUE_BG, BLUE),
     "neutral": (SURFACE_3, TEXT_SOFT),
     "ready": (SURFACE_3, MUTED),
     "running": (BLUE_BG, BLUE),

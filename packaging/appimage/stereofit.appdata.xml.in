@@ -15,8 +15,9 @@
       plan before anything is written.
     </p>
     <ul>
-      <li>Formats ticked as compatible are copied unchanged; unticked formats are converted.</li>
-      <li>The compatibility blacklist is loaded at startup and ticks can be changed and saved.</li>
+      <li>Container formats and the audio/video encodings inside them are inspected with FFprobe and ticked separately.</li>
+      <li>Files pass only when their container, primary encodings and size/frame-rate/audio limits are all compatible; otherwise they are converted.</li>
+      <li>The compatibility blacklist is loaded at startup and container and encoding ticks can be changed and saved.</li>
       <li>An Audio only checkbox strips the video track and saves MP3 audio.</li>
       <li>Conversion runs locally with FFmpeg, using safe temporary files and collision-free names.</li>
     </ul>

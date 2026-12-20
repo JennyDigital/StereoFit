@@ -4,6 +4,7 @@ import _tkinter
 import hashlib
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +17,8 @@ pytest.importorskip("tkinterdnd2")
 
 from stereofit.compatibility import CompatibilityRules
 from stereofit.ffmpeg_backend import FFmpegTools
+from stereofit.media import AudioEncoding, MediaInfo, VideoEncoding
+from stereofit.planner import analysis_count
 from stereofit.settings import Preferences, SettingsStore, save_preferences
 
 
@@ -42,6 +45,55 @@ def touch(path: Path, data: bytes = b"x") -> Path:
 def fake_tools_available() -> FFmpegTools:
     """Tools that look available so buttons enable, without ever being run."""
     return FFmpegTools(ffmpeg="fake-ffmpeg", ffprobe="fake-ffprobe", version="test")
+
+
+AUDIO_EXTENSIONS = {
+    "mp3", "wav", "flac", "m4a", "aac", "ogg", "oga", "opus", "wma", "aiff",
+    "aif", "alac", "ac3", "amr", "ape", "mpc", "wv", "mka", "dts", "caf",
+}
+FAKE_VIDEO_INFO = MediaInfo(
+    video=VideoEncoding(
+        codec_name="h264",
+        codec_group="h264",
+        profile="High",
+        pix_fmt="yuv420p",
+        width=640,
+        height=360,
+        fps=30.0,
+    ),
+    audio=AudioEncoding(
+        codec_name="aac",
+        codec_group="aac",
+        profile="LC",
+        channels=2,
+        sample_rate=48000,
+    ),
+    duration=1.0,
+)
+FAKE_AUDIO_INFO = MediaInfo(
+    audio=AudioEncoding(
+        codec_name="mp3",
+        codec_group="mp3",
+        channels=2,
+        sample_rate=44100,
+    ),
+    duration=1.0,
+)
+
+
+def fake_probe(path: Path) -> MediaInfo:
+    """Fast deterministic replacement for FFprobe in GUI tests."""
+    ext = path.suffix.lower().lstrip(".")
+    return FAKE_AUDIO_INFO if ext in AUDIO_EXTENSIONS else FAKE_VIDEO_INFO
+
+
+def wait_analyzed(app: StereoFitApp, timeout: float = 10.0) -> None:
+    """Pump Tk events until background FFprobe analysis has finished."""
+    pump_until(
+        app,
+        lambda: analysis_count(app._jobs) == 0 and not app._probe_pending_keys,
+        timeout=timeout,
+    )
 
 
 def pump_events(app: StereoFitApp, limit: int = 200) -> None:
@@ -79,6 +131,9 @@ def widget_state(widget) -> Optional[str]:
         return getattr(widget, "_state", None)
 
 
+_AUTO_PROBE = object()
+
+
 @pytest.fixture
 def app_factory(tmp_path: Path):
     created: List[StereoFitApp] = []
@@ -88,13 +143,21 @@ def app_factory(tmp_path: Path):
         *,
         tools: Optional[FFmpegTools] = None,
         settings_path: Optional[Path] = None,
+        probe_media=_AUTO_PROBE,
         **kwargs,
     ) -> StereoFitApp:
         counter["n"] += 1
         path = settings_path or (tmp_path / f"settings-{counter['n']}.json")
+        if tools is None:
+            tools = FFmpegTools(error="FFmpeg disabled in this test")
+        if probe_media is _AUTO_PROBE:
+            # Fake tools get the deterministic fake probe.  Tests that pass
+            # real ffmpeg_tools must pass probe_media=None for real FFprobe.
+            probe_media = fake_probe if tools.available else None
         app = StereoFitApp(
             settings_path=path,
-            tools=tools if tools is not None else FFmpegTools(error="FFmpeg disabled in this test"),
+            tools=tools,
+            probe_media=probe_media,
             **kwargs,
         )
         # NOTE: do not withdraw the window.  CustomTkinter 6.0's scrollbar
@@ -121,6 +184,10 @@ def app_factory(tmp_path: Path):
                     app.after_cancel(app._poll_after_id)
                 except Exception:
                     pass
+            try:
+                app._shutdown_probes()
+            except Exception:
+                pass
             app.destroy()
         except Exception:
             pass
@@ -142,7 +209,7 @@ def test_initial_state_and_compatibility_tabs(app_factory) -> None:
     assert app.input_empty.grid_info() and not app.input_scroll.grid_info()
     assert app.output_empty.grid_info() and not app.output_scroll.grid_info()
     # The blacklist is reflected in the header chip and default ticks.
-    assert app.blacklist_chip.cget("text") == "Blacklist loaded · 42 unticked"
+    assert app.blacklist_chip.cget("text") == "Blacklist loaded · 64 unticked"
     assert app.ffmpeg_chip.cget("text") == "FFmpeg not found"
     assert "FFmpeg disabled in this test" in app.status_label.cget("text")
 
@@ -171,6 +238,36 @@ def test_initial_state_and_compatibility_tabs(app_factory) -> None:
     assert "ogg" in app._compat_vars and "ogg" not in {
         ext for ext, var in app._compat_vars.items() if var.get()
     }
+
+    # Audio encodings view: AAC and MP3 are locked on, PCM starts ticked,
+    # AC-3/FLAC/etc. start unticked.
+    app._on_compat_view("Encodings")
+    app.compat_view.set("Encodings")
+    app.update()
+    assert app._compat_view == "encodings"
+    assert app._compat_vars == {} and app._compat_checks == {}
+    assert app.compat_count_label.cget("text") == "3 of 13 ticked"
+    assert app.compat_target_label.cget("text") == "Locked · AAC + MP3"
+    for codec_id in ("aac", "mp3"):
+        assert app._compat_codec_vars[codec_id].get() is True
+        assert app._compat_codec_checks[codec_id].cget("state") == "disabled"
+    assert app._compat_codec_vars["pcm"].get() is True
+    assert app._compat_codec_checks["pcm"].cget("state") == "normal"
+    for codec_id in ("ac3", "eac3", "flac", "vorbis", "opus", "wma"):
+        assert app._compat_codec_vars[codec_id].get() is False
+        assert app._compat_codec_checks[codec_id].cget("state") == "normal"
+
+    # Video encodings view: only H.264 is ticked and locked.
+    app._on_compat_tab("Video")
+    app.compat_tab.set("Video")
+    app.update()
+    assert app.compat_count_label.cget("text") == "1 of 13 ticked"
+    assert app.compat_target_label.cget("text") == "Locked · H.264"
+    assert app._compat_codec_vars["h264"].get() is True
+    assert app._compat_codec_checks["h264"].cget("state") == "disabled"
+    for codec_id in ("hevc", "mpeg4", "mpeg2", "vp9", "av1", "wmv"):
+        assert app._compat_codec_vars[codec_id].get() is False
+        assert app._compat_codec_checks[codec_id].cget("state") == "normal"
 
     # When TkDND is importable, the input card itself is a registered drop target.
     if app._dnd_ready:
@@ -203,6 +300,8 @@ def test_saved_preferences_are_restored_in_the_ui(app_factory, tmp_path: Path, r
         Preferences(
             compatible_video={"mp4", "mkv"},
             compatible_audio={"mp3", "wav", "flac"},
+            compatible_video_codecs={"h264", "hevc"},
+            compatible_audio_codecs={"aac", "mp3", "pcm", "flac"},
             audio_only=True,
             output_dir=saved_out,
         ),
@@ -222,12 +321,29 @@ def test_saved_preferences_are_restored_in_the_ui(app_factory, tmp_path: Path, r
     assert app._compat_vars["ogg"].get() is False
     assert app._compat_vars["mp3"].get() is True and app._compat_checks["mp3"].cget("state") == "disabled"
 
+    # Saved encoding ticks are restored as well.
+    app._on_compat_view("Encodings")
+    app.compat_view.set("Encodings")
+    app.update()
+    assert app._compat_codec_vars["flac"].get() is True
+    assert app._compat_codec_vars["pcm"].get() is True
+    assert app._compat_codec_vars["ac3"].get() is False
+    assert app._compat_codec_vars["aac"].get() is True
+    assert app._compat_codec_checks["aac"].cget("state") == "disabled"
+    assert app.compat_count_label.cget("text") == "4 of 13 ticked"
+    assert app.compat_target_label.cget("text") == "Locked · AAC + MP3"
+
+    app._on_compat_view("Containers")
+    app.compat_view.set("Containers")
+    app.update()
+
     # Switching audio-only off returns to the Video tab with saved ticks intact.
     app.audio_check.toggle()
     app.update()
     assert app._prefs.audio_only is False
     assert app._compat_tab == "video"
     assert app.compat_tab.get() == "Video"
+    assert app._compat_view == "containers"
     assert app._compat_vars["mkv"].get() is True
     assert app._compat_vars["avi"].get() is False
     assert app.compat_count_label.cget("text") == "2 of 25 ticked"
@@ -250,7 +366,7 @@ def test_parse_drop_data_handles_tcl_lists_and_raw_spaces(tmp_path: Path) -> Non
 
 
 def test_drop_event_populates_both_panes_and_live_plan(app_factory, tmp_path: Path) -> None:
-    app = app_factory()
+    app = app_factory(tools=fake_tools_available())
     app._prefs.output_dir = tmp_path / "out"
     app._refresh_plan()
     folder = tmp_path / "Holiday Day 1"
@@ -261,6 +377,7 @@ def test_drop_event_populates_both_panes_and_live_plan(app_factory, tmp_path: Pa
     data = " ".join("{" + str(path) + "}" for path in (clip, song, compatible))
     result = app._on_drop(SimpleNamespace(data=data, action="copy"))
     app.update()
+    wait_analyzed(app)
 
     assert result == "copy"
     assert app._busy is False
@@ -311,6 +428,7 @@ def test_ticks_reset_audio_only_remove_and_clear_wiring(app_factory, tmp_path: P
         touch(folder / name)
     app.add_paths([folder])
     app.update()
+    wait_analyzed(app)
     assert app.convert_button.cget("text") == "Convert 2 · Copy 3"
     assert app.convert_button.cget("state") == "normal"
     assert [job.output_name for job in app._jobs] == [
@@ -341,6 +459,29 @@ def test_ticks_reset_audio_only_remove_and_clear_wiring(app_factory, tmp_path: P
     assert app.convert_button.cget("text") == "Convert 2 · Copy 3"
     assert "mkv" not in SettingsStore(settings_path).load()["compatible_video"]
     assert "blacklist defaults" in app.status_label.cget("text")
+
+    # Ticking an encoding works the same way and persists separately.
+    app._on_compat_view("Encodings")
+    app.compat_view.set("Encodings")
+    app.update()
+    assert app.compat_count_label.cget("text") == "1 of 13 ticked"
+    app._compat_codec_checks["hevc"].toggle()
+    app.update()
+    assert app._compat_codec_vars["hevc"].get() is True
+    assert app.compat_count_label.cget("text") == "2 of 13 ticked"
+    saved = SettingsStore(settings_path).load()
+    assert "hevc" in saved["compatible_video_codecs"]
+    assert "h264" in saved["compatible_video_codecs"]
+
+    # Reset also restores encoding ticks (and leaves us on the current view).
+    app.reset_button.invoke()
+    app.update()
+    assert app._compat_codec_vars["hevc"].get() is False
+    assert app.compat_count_label.cget("text") == "1 of 13 ticked"
+    assert "hevc" not in SettingsStore(settings_path).load()["compatible_video_codecs"]
+    app._on_compat_view("Containers")
+    app.compat_view.set("Containers")
+    app.update()
 
     # Audio-only strips every video, switches to the Audio tab and saves the flag.
     app.audio_check.toggle()
@@ -412,9 +553,11 @@ def test_rows_update_in_place_instead_of_being_rebuilt(app_factory, tmp_path: Pa
         touch(folder / name)
     app.add_paths([folder])
     app.update()
+    wait_analyzed(app)
     input_paths = [str(row) for row in app._input_rows]
     output_paths = [str(row) for row in app._output_rows.values()]
     assert len(input_paths) == 3 and len(output_paths) == 3
+    assert app.convert_button.cget("text") == "Convert 2 · Copy 1"
 
     # Ticking a format updates the existing row widgets, without recreating them.
     app._compat_checks["mkv"].toggle()
@@ -453,6 +596,54 @@ def test_rows_update_in_place_instead_of_being_rebuilt(app_factory, tmp_path: Pa
     assert app.output_empty.grid_info() and not app.output_scroll.grid_info()
 
 
+def test_files_show_checking_while_encodings_are_analyzed(app_factory, tmp_path: Path) -> None:
+    gate = threading.Event()
+
+    def slow_probe(path: Path) -> MediaInfo:
+        gate.wait(timeout=5.0)
+        return fake_probe(path)
+
+    app = app_factory(tools=fake_tools_available(), probe_media=slow_probe)
+    app._prefs.output_dir = tmp_path / "out"
+    app._refresh_plan()
+    folder = tmp_path / "in"
+    touch(folder / "clip.mp4")
+    touch(folder / "song.flac")
+    app.add_paths([folder])
+    app.update()
+    pump_events(app)
+
+    # While probes are blocked, rows are placeholders and Convert is disabled.
+    assert [job.action for job in app._jobs] == [Action.ANALYZE, Action.ANALYZE]
+    assert app.convert_button.cget("text") == "Analyzing 2 files…"
+    assert app.convert_button.cget("state") == "disabled"
+    assert [row.action_text for row in app._input_rows] == ["CHECK", "CHECK"]
+    assert all(row.sub_text == "Checking encodings…" for row in app._input_rows)
+    assert [row.status_text for row in app._output_rows.values()] == ["Checking", "Checking"]
+    assert all(
+        row.sub_text == "Waiting for encoding check"
+        for row in app._output_rows.values()
+    )
+    assert app.clear_button.cget("state") == "normal"
+    assert app._compat_checks["mkv"].cget("state") == "normal"
+
+    # A keyboard/shortcut start is refused until every file has been analyzed.
+    app._start_conversion()
+    assert app._busy is False
+
+    gate.set()
+    wait_analyzed(app)
+    assert [(job.input_name, job.action, job.reason) for job in app._jobs] == [
+        ("clip.mp4", Action.COPY, ""),
+        ("song.flac", Action.CONVERT_AUDIO, "FLAC unticked"),
+    ]
+    assert [row.action_text for row in app._input_rows] == ["KEEP", "CONVERT"]
+    assert [row.status_text for row in app._output_rows.values()] == ["Ready", "Ready"]
+    assert app.convert_button.cget("text") == "Convert 1 · Copy 1"
+    assert app.convert_button.cget("state") == "normal"
+    assert "unticked containers and encodings" in app.status_label.cget("text")
+
+
 # ------------------------------------------------------------ real conversions
 def test_gui_conversion_flow_end_to_end(
     app_factory, tmp_path: Path, media_factory, ffmpeg_tools: FFmpegTools
@@ -463,11 +654,12 @@ def test_gui_conversion_flow_end_to_end(
     media_factory.audio(src / "Music" / "song.flac", duration=0.5)
     tune = media_factory.audio(src / "Music" / "tune.mp3", duration=0.5)
     out = tmp_path / "output"
-    app = app_factory(tools=ffmpeg_tools)
+    app = app_factory(tools=ffmpeg_tools, probe_media=None)
     app._prefs.output_dir = out
     app._refresh_plan()
     app.add_paths([src])
     app.update()
+    wait_analyzed(app)
     assert app.convert_button.cget("text") == "Convert 2 · Copy 2"
     assert app.convert_button.cget("state") == "normal"
     # Folders are walked depth-first with names sorted case-insensitively:
@@ -492,9 +684,11 @@ def test_gui_conversion_flow_end_to_end(
     assert app.reset_button.cget("state") == "disabled"
     assert app.audio_check.cget("state") == "disabled"
     assert widget_state(app.compat_tab) == "disabled"
+    assert widget_state(app.compat_view) == "disabled"
     # The segmented button's own state is private on CTk 5.2; verify the
     # clickable segment buttons were actually disabled too.
     assert all(button.cget("state") == "disabled" for button in app.compat_tab._buttons_dict.values())
+    assert all(button.cget("state") == "disabled" for button in app.compat_view._buttons_dict.values())
     assert app.clear_button.cget("state") == "disabled"
     assert all(not row.remove_enabled for row in app._input_rows)
     assert app._compat_checks["mkv"].cget("state") == "disabled"
@@ -532,7 +726,9 @@ def test_gui_conversion_flow_end_to_end(
     assert app.reset_button.cget("state") == "normal"
     assert app.audio_check.cget("state") == "normal"
     assert widget_state(app.compat_tab) == "normal"
+    assert widget_state(app.compat_view) == "normal"
     assert all(button.cget("state") == "normal" for button in app.compat_tab._buttons_dict.values())
+    assert all(button.cget("state") == "normal" for button in app.compat_view._buttons_dict.values())
     assert app.clear_button.cget("state") == "normal"
     assert all(row.remove_enabled for row in app._input_rows)
     assert app._compat_checks["mkv"].cget("state") == "normal"
@@ -547,11 +743,12 @@ def test_gui_audio_only_flow_writes_only_audio_outputs(
     media_factory.video(src / "clip.mp4", duration=0.5)
     tune = media_factory.audio(src / "tune.mp3", duration=0.5)
     out = tmp_path / "audio-output"
-    app = app_factory(tools=ffmpeg_tools)
+    app = app_factory(tools=ffmpeg_tools, probe_media=None)
     app._prefs.output_dir = out
     app._refresh_plan()
     app.add_paths([src])
     app.update()
+    wait_analyzed(app)
     app.audio_check.toggle()
     app.update()
     assert app.convert_button.cget("text") == "Convert 1 · Copy 1"
@@ -583,11 +780,13 @@ def test_gui_failure_marks_row_and_continues(
     (src / "bad.mkv").write_bytes(b"not a video at all")
     media_factory.video(src / "good.avi", duration=0.4)
     out = tmp_path / "out"
-    app = app_factory(tools=ffmpeg_tools)
+    app = app_factory(tools=ffmpeg_tools, probe_media=None)
     app._prefs.output_dir = out
     app._refresh_plan()
     app.add_paths([src])
     app.update()
+    wait_analyzed(app)
+    assert app.convert_button.cget("text") == "Convert 2 files"
     app.convert_button.invoke()
     pump_until(app, lambda: not app._busy, timeout=60)
 
@@ -618,11 +817,12 @@ def test_gui_cancel_stops_run_and_marks_pending_jobs(
     )
     media_factory.audio(src / "z_after.flac", duration=0.5)
     out = tmp_path / "out"
-    app = app_factory(tools=ffmpeg_tools)
+    app = app_factory(tools=ffmpeg_tools, probe_media=None)
     app._prefs.output_dir = out
     app._refresh_plan()
     app.add_paths([src])
     app.update()
+    wait_analyzed(app)
     assert app.convert_button.cget("text") == "Convert 2 files"
 
     app.convert_button.invoke()

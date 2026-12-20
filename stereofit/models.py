@@ -5,7 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import TYPE_CHECKING, List, Optional, Tuple
+
+if TYPE_CHECKING:  # pragma: no cover - avoids a runtime import cycle
+    from .media import MediaInfo
 
 
 class MediaKind(str, Enum):
@@ -17,6 +20,8 @@ class Action(str, Enum):
     COPY = "copy"
     CONVERT_VIDEO = "convert_video"
     CONVERT_AUDIO = "convert_audio"
+    # Temporary action while FFprobe checks a file's container and encodings.
+    ANALYZE = "analyze"
 
 
 class JobStatus(str, Enum):
@@ -27,7 +32,7 @@ class JobStatus(str, Enum):
     CANCELLED = "cancelled"
 
 
-@dataclass(frozen=True)
+@dataclass
 class InputFile:
     """A media file discovered from a drop or a file dialog."""
 
@@ -35,6 +40,15 @@ class InputFile:
     kind: MediaKind
     # Folder context shown in the UI, e.g. "Holiday/Day 1".  Loose files have None.
     origin: Optional[str] = None
+    # FFprobe result; None until analysis finishes (or when analysis failed).
+    info: Optional["MediaInfo"] = None
+    # True once probing was attempted, so a missing ``info`` means unreadable
+    # rather than still waiting for FFprobe.
+    analyzed: bool = False
+
+    @property
+    def needs_analysis(self) -> bool:
+        return self.info is None and not self.analyzed
 
 
 @dataclass
@@ -49,6 +63,10 @@ class Job:
     input_ext: str
     output_ext: str
     origin: Optional[str] = None
+    # Short explanation shown for conversions, e.g. "HEVC unticked".
+    reason: str = ""
+    # Duration from the add-time probe, reused for conversion progress.
+    media_duration: Optional[float] = None
     # True when a compatible file already sits in the output folder.
     in_place: bool = False
     status: JobStatus = JobStatus.PENDING
