@@ -1,0 +1,612 @@
+from __future__ import annotations
+
+import _tkinter
+import hashlib
+import os
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Callable, List, Optional
+
+import pytest
+
+pytest.importorskip("customtkinter")
+pytest.importorskip("tkinterdnd2")
+
+from stereofit.compatibility import CompatibilityRules
+from stereofit.ffmpeg_backend import FFmpegTools
+from stereofit.settings import Preferences, SettingsStore, save_preferences
+
+
+# Do not probe the display by creating a throwaway tk.Tk() root here:
+# CustomTkinter 6 keeps global state tied to the first Tk root, and creating
+# another root afterwards can make CTkScrollableFrame construction loop forever.
+HAS_DISPLAY = True
+if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
+    HAS_DISPLAY = False
+pytestmark = pytest.mark.skipif(not HAS_DISPLAY, reason="a graphical display is required for GUI tests")
+
+if HAS_DISPLAY:
+    from stereofit.app import StereoFitApp, parse_drop_data
+    from stereofit.models import Action, JobStatus
+    from stereofit.ui import InputRow, OutputRow
+
+
+def touch(path: Path, data: bytes = b"x") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
+
+
+def fake_tools_available() -> FFmpegTools:
+    """Tools that look available so buttons enable, without ever being run."""
+    return FFmpegTools(ffmpeg="fake-ffmpeg", ffprobe="fake-ffprobe", version="test")
+
+
+def pump_events(app: StereoFitApp, limit: int = 200) -> None:
+    """Process currently-due Tk events without blocking for future timers.
+
+    ``app.update()`` can keep spinning if a rescheduled ``after()`` callback
+    becomes due while it is still processing, which would prevent a test from
+    pressing Cancel mid-conversion.
+    """
+    app.update_idletasks()
+    for _ in range(limit):
+        if not app.tk.dooneevent(_tkinter.ALL_EVENTS | _tkinter.DONT_WAIT):
+            break
+
+
+def pump_until(app: StereoFitApp, predicate: Callable[[], bool], timeout: float = 60.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() > deadline:
+            raise AssertionError("Timed out waiting for the GUI to reach the expected state")
+        pump_events(app)
+        time.sleep(0.01)
+    pump_events(app)
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def widget_state(widget) -> Optional[str]:
+    """Read state from widgets whose cget() doesn't expose it (CTk 5.2 segmented button)."""
+    try:
+        return widget.cget("state")
+    except ValueError:
+        return getattr(widget, "_state", None)
+
+
+@pytest.fixture
+def app_factory(tmp_path: Path):
+    created: List[StereoFitApp] = []
+    counter = {"n": 0}
+
+    def make(
+        *,
+        tools: Optional[FFmpegTools] = None,
+        settings_path: Optional[Path] = None,
+        **kwargs,
+    ) -> StereoFitApp:
+        counter["n"] += 1
+        path = settings_path or (tmp_path / f"settings-{counter['n']}.json")
+        app = StereoFitApp(
+            settings_path=path,
+            tools=tools if tools is not None else FFmpegTools(error="FFmpeg disabled in this test"),
+            **kwargs,
+        )
+        # NOTE: do not withdraw the window.  CustomTkinter 6.0's scrollbar
+        # redraw calls update_idletasks() and can loop forever on a withdrawn
+        # root while CTkScrollableFrames are being built.
+        app.update_idletasks()
+        created.append(app)
+        return app
+
+    yield make
+
+    for app in created:
+        try:
+            if app._busy:
+                if app._engine is not None:
+                    app._engine.cancel()
+                deadline = time.monotonic() + 5
+                while app._busy and time.monotonic() < deadline:
+                    pump_events(app)
+                    time.sleep(0.01)
+            app._closing = True
+            if app._poll_after_id is not None:
+                try:
+                    app.after_cancel(app._poll_after_id)
+                except Exception:
+                    pass
+            app.destroy()
+        except Exception:
+            pass
+
+
+# ------------------------------------------------------------------- startup
+def test_initial_state_and_compatibility_tabs(app_factory) -> None:
+    app = app_factory()
+    app.update()
+
+    assert "StereoFit" in app.title()
+    assert app._rules == CompatibilityRules.load()
+    assert app._jobs == []
+    assert app.convert_button.cget("text") == "Convert files"
+    assert app.convert_button.cget("state") == "disabled"
+    assert app.clear_button.cget("state") == "disabled"
+    assert app.cancel_button.cget("state") == "disabled"
+    # Empty states are shown instead of the scroll lists.
+    assert app.input_empty.grid_info() and not app.input_scroll.grid_info()
+    assert app.output_empty.grid_info() and not app.output_scroll.grid_info()
+    # The blacklist is reflected in the header chip and default ticks.
+    assert app.blacklist_chip.cget("text") == "Blacklist loaded · 42 unticked"
+    assert app.ffmpeg_chip.cget("text") == "FFmpeg not found"
+    assert "FFmpeg disabled in this test" in app.status_label.cget("text")
+
+    # Video tab: only the MP4 output target is ticked, and it is locked.
+    assert app._compat_tab == "video"
+    assert app.compat_count_label.cget("text") == "1 of 25 ticked"
+    assert app.compat_target_label.cget("text") == "Output · MP4"
+    assert app._compat_vars["mp4"].get() is True
+    assert app._compat_checks["mp4"].cget("state") == "disabled"
+    assert app._compat_vars["mkv"].get() is False
+    assert app._compat_checks["mkv"].cget("state") == "normal"
+    assert app._compat_vars["avi"].get() is False
+    assert app.compat_tab.get() == "Video"
+
+    # Audio tab: MP3 and WAV start ticked, FLAC does not; MP3 is locked.
+    app._on_compat_tab("Audio")
+    app.compat_tab.set("Audio")
+    app.update()
+    assert app.compat_count_label.cget("text") == "2 of 20 ticked"
+    assert app.compat_target_label.cget("text") == "Output · MP3"
+    assert app._compat_vars["mp3"].get() is True
+    assert app._compat_checks["mp3"].cget("state") == "disabled"
+    assert app._compat_vars["wav"].get() is True
+    assert app._compat_checks["wav"].cget("state") == "normal"
+    assert app._compat_vars["flac"].get() is False
+    assert "ogg" in app._compat_vars and "ogg" not in {
+        ext for ext, var in app._compat_vars.items() if var.get()
+    }
+
+    # When TkDND is importable, the input card itself is a registered drop target.
+    if app._dnd_ready:
+        drop_binding = app.input_card.dnd_bind("<<Drop>>")
+        assert drop_binding and "on_drop" in str(drop_binding)
+        assert app.input_card.dnd_bind("<<DropTargetTypes>>")
+
+
+def test_missing_ffmpeg_disables_conversion_but_not_planning(app_factory, tmp_path: Path) -> None:
+    app = app_factory()
+    touch(tmp_path / "in" / "movie.mkv")
+    app._prefs.output_dir = tmp_path / "out"
+    app._refresh_plan()
+    app.add_paths([tmp_path / "in"])
+    app.update()
+
+    assert app.convert_button.cget("text") == "Convert 1 file"
+    assert app.convert_button.cget("state") == "disabled"
+    assert "FFmpeg disabled in this test" in app.status_label.cget("text")
+    app.convert_button.invoke()
+    app.update()
+    assert app._busy is False
+
+
+def test_saved_preferences_are_restored_in_the_ui(app_factory, tmp_path: Path, rules) -> None:
+    settings_path = tmp_path / "saved-settings.json"
+    saved_out = tmp_path / "Saved Out"
+    save_preferences(
+        SettingsStore(settings_path),
+        Preferences(
+            compatible_video={"mp4", "mkv"},
+            compatible_audio={"mp3", "wav", "flac"},
+            audio_only=True,
+            output_dir=saved_out,
+        ),
+        rules,
+    )
+
+    app = app_factory(settings_path=settings_path, tools=fake_tools_available())
+    app.update()
+
+    assert app._prefs.audio_only is True
+    assert app.audio_var.get() is True
+    assert app._prefs.output_dir == saved_out
+    assert "Saved Out" in app.output_path_label.cget("text")
+    assert app._compat_tab == "audio"
+    assert app.compat_tab.get() == "Audio"
+    assert app._compat_vars["flac"].get() is True
+    assert app._compat_vars["ogg"].get() is False
+    assert app._compat_vars["mp3"].get() is True and app._compat_checks["mp3"].cget("state") == "disabled"
+
+    # Switching audio-only off returns to the Video tab with saved ticks intact.
+    app.audio_check.toggle()
+    app.update()
+    assert app._prefs.audio_only is False
+    assert app._compat_tab == "video"
+    assert app.compat_tab.get() == "Video"
+    assert app._compat_vars["mkv"].get() is True
+    assert app._compat_vars["avi"].get() is False
+    assert app.compat_count_label.cget("text") == "2 of 25 ticked"
+
+
+# ------------------------------------------------------------- drops & lists
+def test_parse_drop_data_handles_tcl_lists_and_raw_spaces(tmp_path: Path) -> None:
+    first = touch(tmp_path / "Holiday Day 1" / "clip one.mkv")
+    second = touch(tmp_path / "Holiday Day 1" / "clip two.mp4")
+    tcl_list = "{" + str(first) + "} {" + str(second) + "}"
+
+    assert parse_drop_data(tcl_list) == [first, second]
+    assert parse_drop_data(str(first)) == [first]
+    assert parse_drop_data("") == []
+    assert parse_drop_data(None) == []
+    assert parse_drop_data("   ") == []
+    assert parse_drop_data("/does/not/exist", splitlist=lambda data: data.split()) == [
+        Path("/does/not/exist")
+    ]
+
+
+def test_drop_event_populates_both_panes_and_live_plan(app_factory, tmp_path: Path) -> None:
+    app = app_factory()
+    app._prefs.output_dir = tmp_path / "out"
+    app._refresh_plan()
+    folder = tmp_path / "Holiday Day 1"
+    clip = touch(folder / "clip one.mkv", b"mkv")
+    song = touch(folder / "song.flac", b"flac")
+    compatible = touch(folder / "keep.mp4", b"mp4")
+
+    data = " ".join("{" + str(path) + "}" for path in (clip, song, compatible))
+    result = app._on_drop(SimpleNamespace(data=data, action="copy"))
+    app.update()
+
+    assert result == "copy"
+    assert app._busy is False
+    # Dropped paths are processed in the order they appear in the Tcl list.
+    assert [job.input_name for job in app._jobs] == ["clip one.mkv", "song.flac", "keep.mp4"]
+    assert [(job.output_name, job.action) for job in app._jobs] == [
+        ("clip one.mp4", Action.CONVERT_VIDEO),
+        ("song.mp3", Action.CONVERT_AUDIO),
+        ("keep.mp4", Action.COPY),
+    ]
+    assert app.convert_button.cget("text") == "Convert 2 · Copy 1"
+    assert not app.input_empty.grid_info() and app.input_scroll.grid_info()
+    assert not app.output_empty.grid_info() and app.output_scroll.grid_info()
+    assert len(app._input_rows) == 3 and len(app._output_rows) == 3
+    assert [row.job.output_name for row in app._output_rows.values()] == [
+        "clip one.mp4",
+        "song.mp3",
+        "keep.mp4",
+    ]
+    assert [row.action_pill.cget("text") for row in app._input_rows] == [
+        "CONVERT",
+        "CONVERT",
+        "KEEP",
+    ]
+    assert app._input_rows[0].format_pill.cget("text") == "MKV"
+    assert [row.format_pill.cget("text") for row in app._output_rows.values()] == [
+        "MP4",
+        "MP3",
+        "MP4",
+    ]
+    assert all(row.status_pill.cget("text") == "Ready" for row in app._output_rows.values())
+    # Dropping the same files again does not duplicate them.
+    app._on_drop(SimpleNamespace(data=data, action="copy"))
+    app.update()
+    assert len(app._jobs) == 3
+    assert "already in the list" in app.status_label.cget("text")
+
+
+# -------------------------------------------------- ticks, audio-only, remove
+def test_ticks_reset_audio_only_remove_and_clear_wiring(app_factory, tmp_path: Path) -> None:
+    settings_path = tmp_path / "settings.json"
+    app = app_factory(settings_path=settings_path, tools=fake_tools_available())
+    out = tmp_path / "out"
+    app._prefs.output_dir = out
+    app._refresh_plan()
+    folder = tmp_path / "Media"
+    for name in ("clip one.mkv", "clip.mp4", "song.flac", "tune.mp3", "voice.wav"):
+        touch(folder / name)
+    app.add_paths([folder])
+    app.update()
+    assert app.convert_button.cget("text") == "Convert 2 · Copy 3"
+    assert app.convert_button.cget("state") == "normal"
+    assert [job.output_name for job in app._jobs] == [
+        "clip one.mp4",
+        "clip.mp4",
+        "song.mp3",
+        "tune.mp3",
+        "voice.wav",
+    ]
+
+    # Ticking MKV makes it compatible -> converted list shrinks; setting persists.
+    app._compat_checks["mkv"].toggle()
+    app.update()
+    assert app._compat_vars["mkv"].get() is True
+    assert app.compat_count_label.cget("text") == "2 of 25 ticked"
+    assert app._jobs[0].action is Action.COPY
+    assert app.convert_button.cget("text") == "Convert 1 · Copy 4"
+    saved = SettingsStore(settings_path).load()
+    assert "mkv" in saved["compatible_video"]
+    assert saved["blacklist_fingerprint"] == app._rules.fingerprint
+
+    # Reset restores the blacklist defaults.
+    app.reset_button.invoke()
+    app.update()
+    assert app._compat_vars["mkv"].get() is False
+    assert app.compat_count_label.cget("text") == "1 of 25 ticked"
+    assert app._jobs[0].action is Action.CONVERT_VIDEO
+    assert app.convert_button.cget("text") == "Convert 2 · Copy 3"
+    assert "mkv" not in SettingsStore(settings_path).load()["compatible_video"]
+    assert "blacklist defaults" in app.status_label.cget("text")
+
+    # Audio-only strips every video, switches to the Audio tab and saves the flag.
+    app.audio_check.toggle()
+    app.update()
+    assert app._prefs.audio_only is True
+    assert app.audio_var.get() is True
+    assert app._compat_tab == "audio"
+    assert app.compat_tab.get() == "Audio"
+    assert app.compat_target_label.cget("text") == "Output · MP3"
+    assert app._compat_vars["mp3"].get() is True and app._compat_checks["mp3"].cget("state") == "disabled"
+    assert [(job.output_name, job.action, job.removes_video) for job in app._jobs] == [
+        ("clip one.mp3", Action.CONVERT_AUDIO, True),
+        ("clip.mp3", Action.CONVERT_AUDIO, True),
+        ("song.mp3", Action.CONVERT_AUDIO, False),
+        ("tune.mp3", Action.COPY, False),
+        ("voice.wav", Action.COPY, False),
+    ]
+    assert app.convert_button.cget("text") == "Convert 3 · Copy 2"
+    assert app._input_rows[0].action_pill.cget("text") == "AUDIO"
+    assert "video removed" in app._input_rows[0].sub_label.cget("text")
+    assert [row.format_pill.cget("text") for row in app._output_rows.values()] == [
+        "MP3",
+        "MP3",
+        "MP3",
+        "MP3",
+        "WAV",
+    ]
+    saved = SettingsStore(settings_path).load()
+    assert saved["audio_only"] is True
+    assert "Audio only is on" in app.status_label.cget("text")
+
+    # Removing the first input through its row button re-plans the rest.
+    app._input_rows[0].remove_button.invoke()
+    app.update()
+    assert [job.input_name for job in app._jobs] == [
+        "clip.mp4",
+        "song.flac",
+        "tune.mp3",
+        "voice.wav",
+    ]
+    assert app.convert_button.cget("text") == "Convert 2 · Copy 2"
+    assert [job.id for job in app._jobs] == [1, 2, 3, 4]
+
+    # Unticking audio-only returns to the Video tab.
+    app.audio_check.toggle()
+    app.update()
+    assert app._prefs.audio_only is False
+    assert app._compat_tab == "video"
+    assert app.convert_button.cget("text") == "Convert 1 · Copy 3"
+    assert SettingsStore(settings_path).load()["audio_only"] is False
+
+    # Clear empties both panes and restores the empty states.
+    app.clear_button.invoke()
+    app.update()
+    assert app._jobs == [] and app._inputs == []
+    assert app.convert_button.cget("text") == "Convert files"
+    assert app.convert_button.cget("state") == "disabled"
+    assert app.clear_button.cget("state") == "disabled"
+    assert app.input_empty.grid_info() and not app.input_scroll.grid_info()
+    assert app.output_empty.grid_info() and not app.output_scroll.grid_info()
+
+
+# ------------------------------------------------------------ real conversions
+def test_gui_conversion_flow_end_to_end(
+    app_factory, tmp_path: Path, media_factory, ffmpeg_tools: FFmpegTools
+) -> None:
+    src = tmp_path / "input"
+    clip = media_factory.video(src / "Trip" / "clip.mp4", duration=0.5)
+    media_factory.video(src / "Trip" / "movie.mkv", duration=0.5)
+    media_factory.audio(src / "Music" / "song.flac", duration=0.5)
+    tune = media_factory.audio(src / "Music" / "tune.mp3", duration=0.5)
+    out = tmp_path / "output"
+    app = app_factory(tools=ffmpeg_tools)
+    app._prefs.output_dir = out
+    app._refresh_plan()
+    app.add_paths([src])
+    app.update()
+    assert app.convert_button.cget("text") == "Convert 2 · Copy 2"
+    assert app.convert_button.cget("state") == "normal"
+    # Folders are walked depth-first with names sorted case-insensitively:
+    # Music/ is visited before Trip/.
+    assert [job.output_name for job in app._jobs] == [
+        "song.mp3",
+        "tune.mp3",
+        "clip.mp4",
+        "movie.mp4",
+    ]
+
+    app.convert_button.invoke()
+    # Running state (checked before pumping Tk events, since the batch is tiny):
+    # action buttons are locked, Cancel is available, button shows progress mode.
+    assert app._busy is True
+    assert app.convert_button.cget("text") == "Converting…"
+    assert app.convert_button.cget("state") == "disabled"
+    assert app.cancel_button.cget("state") == "normal"
+    assert app.add_files_button.cget("state") == "disabled"
+    assert app.add_folder_button.cget("state") == "disabled"
+    assert app.change_output_button.cget("state") == "disabled"
+    assert app.reset_button.cget("state") == "disabled"
+    assert app.audio_check.cget("state") == "disabled"
+    assert widget_state(app.compat_tab) == "disabled"
+    # The segmented button's own state is private on CTk 5.2; verify the
+    # clickable segment buttons were actually disabled too.
+    assert all(button.cget("state") == "disabled" for button in app.compat_tab._buttons_dict.values())
+    assert app.clear_button.cget("state") == "disabled"
+    assert all(row.remove_button.cget("state") == "disabled" for row in app._input_rows)
+    assert app._compat_checks["mkv"].cget("state") == "disabled"
+    assert app._compat_checks["mp4"].cget("state") == "disabled"
+
+    pump_until(app, lambda: not app._busy, timeout=60)
+
+    assert sorted(p.name for p in out.iterdir()) == ["clip.mp4", "movie.mp4", "song.mp3", "tune.mp3"]
+    assert sha256(out / "clip.mp4") == sha256(clip)
+    assert sha256(out / "tune.mp3") == sha256(tune)
+    assert not (out / "clip.part.mp4").exists()
+    assert all(not p.name.startswith(".") for p in out.iterdir())
+
+    status = app.status_label.cget("text")
+    assert status.startswith("Finished in ")
+    assert "2 converted" in status and "2 copied" in status
+    assert app.status_label.cget("text_color") == "#34D399"
+    assert app.percent_label.cget("text") == "100%"
+    assert app.progress_bar.get() == pytest.approx(1.0)
+    assert all(job.status is JobStatus.DONE for job in app._jobs)
+    assert all(job.progress == 1.0 for job in app._jobs)
+    assert [row.status_pill.cget("text") for row in app._output_rows.values()] == ["Done"] * 4
+    assert [row.status_pill.cget("text") for row in app._output_rows.values() if isinstance(row, OutputRow)] == [
+        "Done"
+    ] * 4
+
+    # Controls are restored after the run.
+    assert app._busy is False
+    assert app.convert_button.cget("text") == "Convert 2 · Copy 2"
+    assert app.convert_button.cget("state") == "normal"
+    assert app.cancel_button.cget("state") == "disabled"
+    assert app.add_files_button.cget("state") == "normal"
+    assert app.add_folder_button.cget("state") == "normal"
+    assert app.change_output_button.cget("state") == "normal"
+    assert app.reset_button.cget("state") == "normal"
+    assert app.audio_check.cget("state") == "normal"
+    assert widget_state(app.compat_tab) == "normal"
+    assert all(button.cget("state") == "normal" for button in app.compat_tab._buttons_dict.values())
+    assert app.clear_button.cget("state") == "normal"
+    assert all(row.remove_button.cget("state") == "normal" for row in app._input_rows)
+    assert app._compat_checks["mkv"].cget("state") == "normal"
+    assert app._compat_checks["mp4"].cget("state") == "disabled"
+    assert all(isinstance(row, InputRow) for row in app._input_rows)
+
+
+def test_gui_audio_only_flow_writes_only_audio_outputs(
+    app_factory, tmp_path: Path, media_factory, ffmpeg_tools: FFmpegTools
+) -> None:
+    src = tmp_path / "input"
+    media_factory.video(src / "clip.mp4", duration=0.5)
+    tune = media_factory.audio(src / "tune.mp3", duration=0.5)
+    out = tmp_path / "audio-output"
+    app = app_factory(tools=ffmpeg_tools)
+    app._prefs.output_dir = out
+    app._refresh_plan()
+    app.add_paths([src])
+    app.update()
+    app.audio_check.toggle()
+    app.update()
+    assert app.convert_button.cget("text") == "Convert 1 · Copy 1"
+    assert [job.output_name for job in app._jobs] == ["clip.mp3", "tune.mp3"]
+
+    app.convert_button.invoke()
+    pump_until(app, lambda: not app._busy, timeout=60)
+
+    assert sorted(p.name for p in out.iterdir()) == ["clip.mp3", "tune.mp3"]
+    assert not (out / "clip.mp4").exists()
+    assert sha256(out / "tune.mp3") == sha256(tune)
+    status = app.status_label.cget("text")
+    assert "1 converted" in status and "1 copied" in status
+    assert all(job.status is JobStatus.DONE for job in app._jobs)
+    assert [row.status_pill.cget("text") for row in app._output_rows.values()] == ["Done", "Done"]
+    assert app.audio_var.get() is True
+
+
+def test_gui_failure_marks_row_and_continues(
+    app_factory, tmp_path: Path, media_factory, ffmpeg_tools: FFmpegTools, monkeypatch
+) -> None:
+    warnings: List[str] = []
+    monkeypatch.setattr(
+        "stereofit.app.messagebox.showwarning",
+        lambda title, message, **kwargs: warnings.append(title),
+    )
+    src = tmp_path / "input"
+    src.mkdir()
+    (src / "bad.mkv").write_bytes(b"not a video at all")
+    media_factory.video(src / "good.avi", duration=0.4)
+    out = tmp_path / "out"
+    app = app_factory(tools=ffmpeg_tools)
+    app._prefs.output_dir = out
+    app._refresh_plan()
+    app.add_paths([src])
+    app.update()
+    app.convert_button.invoke()
+    pump_until(app, lambda: not app._busy, timeout=60)
+
+    # Sorted names put bad.mkv first; good.avi still converts.
+    assert [job.input_name for job in app._jobs] == ["bad.mkv", "good.avi"]
+    assert app._jobs[0].status is JobStatus.FAILED
+    assert app._jobs[1].status is JobStatus.DONE
+    assert app._output_rows[1].status_pill.cget("text") == "Failed"
+    assert app._output_rows[2].status_pill.cget("text") == "Done"
+    assert app._output_rows[1].sub_label.cget("text_color") == "#F87171"
+    assert (out / "good.mp4").exists()
+    assert not (out / "bad.mp4").exists()
+    assert not any(p.name.startswith(".") for p in out.iterdir())
+    status = app.status_label.cget("text")
+    assert status.startswith("Finished with errors")
+    assert "1 failed" in status and "1 converted" in status
+    assert warnings == ["Finished with errors"]
+    assert app.cancel_button.cget("state") == "disabled"
+    assert app.convert_button.cget("state") == "normal"
+
+
+def test_gui_cancel_stops_run_and_marks_pending_jobs(
+    app_factory, tmp_path: Path, media_factory, ffmpeg_tools: FFmpegTools
+) -> None:
+    src = tmp_path / "input"
+    media_factory.video(
+        src / "a_long.mkv", duration=6.0, width=1280, height=720, fps=30, preset="ultrafast"
+    )
+    media_factory.audio(src / "z_after.flac", duration=0.5)
+    out = tmp_path / "out"
+    app = app_factory(tools=ffmpeg_tools)
+    app._prefs.output_dir = out
+    app._refresh_plan()
+    app.add_paths([src])
+    app.update()
+    assert app.convert_button.cget("text") == "Convert 2 files"
+
+    app.convert_button.invoke()
+    assert app._busy is True
+    # Wait until the worker reports that the first job has actually started.
+    pump_until(
+        app,
+        lambda: app._jobs[0].status is JobStatus.RUNNING,
+        timeout=15,
+    )
+    time.sleep(0.15)
+    app.cancel_button.invoke()
+    assert app._cancel_requested is True
+    assert app.cancel_button.cget("state") == "disabled"
+    pump_until(app, lambda: not app._busy, timeout=30)
+
+    assert app._jobs[0].status is JobStatus.CANCELLED
+    assert app._jobs[1].status is JobStatus.CANCELLED
+    assert [row.status_pill.cget("text") for row in app._output_rows.values()] == [
+        "Cancelled",
+        "Cancelled",
+    ]
+    status = app.status_label.cget("text")
+    assert status.startswith("Cancelled")
+    assert "incomplete files were removed" in status.lower()
+    assert app.percent_label.cget("text_color") == "#FBBF24"
+    assert out.exists()
+    assert [p for p in out.iterdir()] == []
+    # Everything is unlocked and a fresh run can be started.
+    assert app.convert_button.cget("text") == "Convert 2 files"
+    assert app.convert_button.cget("state") == "normal"
+    assert app.cancel_button.cget("state") == "disabled"
+    assert app.cancel_button.cget("text") == "Cancel"
+    assert app.add_files_button.cget("state") == "normal"
+    assert app.audio_check.cget("state") == "normal"
+    assert app.clear_button.cget("state") == "normal"
+    assert all(row.remove_button.cget("state") == "normal" for row in app._input_rows)

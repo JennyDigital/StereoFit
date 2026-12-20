@@ -1,0 +1,9 @@
+include README.md
+include LICENSE
+include CONTRIBUTING.md
+include requirements.txt
+include requirements-dev.txt
+recursive-include stereofit/data *.json
+recursive-include stereofit/assets *.png *.ico
+recursive-include docs *.png
+recursive-include scripts *.py

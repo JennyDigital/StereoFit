@@ -1,0 +1,152 @@
+"""Persist the stereo's compatibility ticks and a few UI preferences.
+
+Defaults always come from the blacklist file.  Saved ticks are only applied
+when the blacklist fingerprint matches, so editing or upgrading the blacklist
+starts fresh from the new defaults instead of silently keeping stale ticks.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, Mapping, Optional, Set
+
+from .compatibility import CompatibilityRules
+
+APP_DIR_NAME = "StereoFit"
+CONFIG_DIR_ENV = "STEREOTFIT_CONFIG_DIR"
+
+
+def default_config_dir() -> Path:
+    """Return the per-user directory used for settings.json."""
+    override = os.environ.get(CONFIG_DIR_ENV)
+    if override:
+        return Path(override).expanduser()
+
+    if sys.platform.startswith("win"):
+        base = os.environ.get("APPDATA")
+        if base:
+            return Path(base) / APP_DIR_NAME
+        return Path.home() / "AppData" / "Roaming" / APP_DIR_NAME
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / APP_DIR_NAME
+    base = os.environ.get("XDG_CONFIG_HOME")
+    if base:
+        return Path(base).expanduser() / "stereofit"
+    return Path.home() / ".config" / "stereofit"
+
+
+def default_output_dir() -> Path:
+    """Pick a sensible output folder for a first run."""
+    home = Path.home()
+    videos = home / "Videos"
+    if videos.is_dir():
+        return videos / "StereoFit"
+    return home / "StereoFit"
+
+
+@dataclass
+class Preferences:
+    compatible_video: Set[str] = field(default_factory=set)
+    compatible_audio: Set[str] = field(default_factory=set)
+    audio_only: bool = False
+    output_dir: Path = field(default_factory=default_output_dir)
+
+
+class SettingsStore:
+    """Tiny JSON settings file stored next to the user's other app config."""
+
+    def __init__(self, path: Optional[Path] = None) -> None:
+        self.path = Path(path) if path is not None else default_config_dir() / "settings.json"
+
+    def load(self) -> Dict[str, Any]:
+        try:
+            text = self.path.read_text(encoding="utf-8")
+        except (FileNotFoundError, OSError, UnicodeDecodeError):
+            return {}
+        try:
+            data = json.loads(text)
+        except (json.JSONDecodeError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def save(self, data: Mapping[str, Any]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_name(self.path.name + ".tmp")
+        tmp.write_text(
+            json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        os.replace(tmp, self.path)
+
+
+def preferences_from_saved(
+    saved: Mapping[str, Any],
+    rules: CompatibilityRules,
+    fallback_output_dir: Optional[Path] = None,
+) -> Preferences:
+    """Build live preferences from blacklist defaults plus optional saved state."""
+    prefs = Preferences(
+        compatible_video=set(rules.default_video_compatible),
+        compatible_audio=set(rules.default_audio_compatible),
+        audio_only=False,
+        output_dir=Path(fallback_output_dir) if fallback_output_dir else default_output_dir(),
+    )
+
+    if isinstance(saved.get("audio_only"), bool):
+        # Audio-only is independent of the blacklist, so it is always restored.
+        prefs.audio_only = saved["audio_only"]
+
+    raw_output = saved.get("output_dir")
+    if isinstance(raw_output, str) and raw_output.strip():
+        try:
+            candidate = Path(raw_output).expanduser()
+            if candidate.is_absolute():
+                prefs.output_dir = candidate
+        except (OSError, ValueError):
+            pass
+
+    if saved.get("blacklist_fingerprint") == rules.fingerprint:
+        raw_video = saved.get("compatible_video")
+        raw_audio = saved.get("compatible_audio")
+        if isinstance(raw_video, list):
+            prefs.compatible_video = {
+                ext
+                for ext in raw_video
+                if isinstance(ext, str) and ext in rules.video_formats
+            } | {rules.target_video}
+        if isinstance(raw_audio, list):
+            prefs.compatible_audio = {
+                ext
+                for ext in raw_audio
+                if isinstance(ext, str) and ext in rules.audio_formats
+            } | {rules.target_audio}
+
+    return prefs
+
+
+def preferences_to_saved(prefs: Preferences, rules: CompatibilityRules) -> Dict[str, Any]:
+    return {
+        "version": 1,
+        "blacklist_fingerprint": rules.fingerprint,
+        "compatible_video": sorted(set(prefs.compatible_video) | {rules.target_video}),
+        "compatible_audio": sorted(set(prefs.compatible_audio) | {rules.target_audio}),
+        "audio_only": bool(prefs.audio_only),
+        "output_dir": str(prefs.output_dir),
+    }
+
+
+def load_preferences(
+    store: SettingsStore,
+    rules: CompatibilityRules,
+    fallback_output_dir: Optional[Path] = None,
+) -> Preferences:
+    return preferences_from_saved(store.load(), rules, fallback_output_dir)
+
+
+def save_preferences(
+    store: SettingsStore, prefs: Preferences, rules: CompatibilityRules
+) -> None:
+    store.save(preferences_to_saved(prefs, rules))
