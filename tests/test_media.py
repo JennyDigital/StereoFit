@@ -129,6 +129,20 @@ def test_probe_real_files(
     assert info.audio.codec_group == "aac"
     assert info.audio.channels in (1, 2)
     assert info.audio.sample_rate in (44100, 48000)
+    assert info.audio.bit_rate and info.audio.bit_rate > 0
+
+    # Format-level details and every stream are returned for the details UI.
+    assert info.container == "QuickTime / MOV"
+    assert info.format_name and "mp4" in info.format_name
+    assert info.bit_rate and info.bit_rate > 0
+    assert info.size and info.size > 0
+    assert [stream.kind for stream in info.streams] == ["video", "audio"]
+    assert info.streams[0].index == 0 and info.streams[1].index == 1
+    assert info.streams[0].codec_name == "h264"
+    assert info.streams[0].width == 640 and info.streams[0].height == 360
+    assert info.streams[0].bit_rate == info.video.bit_rate
+    assert info.streams[1].codec_name == "aac"
+    assert info.streams[1].bit_rate == info.audio.bit_rate
 
     mpeg4_info = probe_media_file(ffmpeg_tools.ffprobe, mpeg4_mp4)
     assert mpeg4_info.readable and mpeg4_info.video and mpeg4_info.audio
@@ -210,3 +224,85 @@ def test_probe_ignores_attached_cover_art(
     assert info.readable
     assert info.video is None  # cover art is not a real video track
     assert info.audio is not None and info.audio.codec_group == "mp3"
+
+
+def test_probe_lists_all_streams_inside_a_container(
+    tmp_path: Path, ffmpeg_tools: FFmpegTools
+) -> None:
+    subs = tmp_path / "subs.srt"
+    subs.write_text("1\n00:00:00,000 --> 00:00:00,500\nHello\n", encoding="utf-8")
+    multi = tmp_path / "multi.mkv"
+    completed = subprocess.run(
+        [
+            ffmpeg_tools.ffmpeg or "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=160x90:rate=30:duration=0.6",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=0.6",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=880:duration=0.6",
+            "-i",
+            str(subs),
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-map",
+            "2:a",
+            "-map",
+            "3:s",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-c:a",
+            "aac",
+            "-c:s",
+            "srt",
+            "-metadata:s:a:0",
+            "language=eng",
+            "-metadata:s:a:1",
+            "language=fra",
+            "-metadata:s:s:0",
+            "language=eng",
+            "-shortest",
+            str(multi),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert completed.returncode == 0, completed.stderr
+
+    info = probe_media_file(ffmpeg_tools.ffprobe, multi)
+    assert info.readable
+    assert info.container == "Matroska / WebM"
+    assert info.format_name and "matroska" in info.format_name
+    assert info.bit_rate and info.bit_rate > 0
+    assert info.size and info.size > 0
+    assert [stream.kind for stream in info.streams] == [
+        "video",
+        "audio",
+        "audio",
+        "subtitle",
+    ]
+    assert [stream.codec_name for stream in info.streams] == [
+        "h264",
+        "aac",
+        "aac",
+        "subrip",
+    ]
+    assert [stream.language for stream in info.streams[1:]] == ["eng", "fra", "eng"]
+    # The primary encodings still come from the first real video/audio tracks.
+    assert info.video is not None and info.video.codec_group == "h264"
+    assert info.audio is not None and info.audio.codec_group == "aac"

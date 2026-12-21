@@ -76,6 +76,19 @@ def test_bundled_blacklist_is_loaded_from_package() -> None:
     assert len(rules.incompatible_video_codecs) == 12
     assert len(rules.incompatible_audio_codecs) == 10
     assert rules.blacklisted_count() == 64
+    assert (
+        rules.unticked_count(
+            rules.default_video_compatible,
+            rules.default_audio_compatible,
+            rules.default_video_codecs_compatible,
+            rules.default_audio_codecs_compatible,
+        )
+        == 64
+    )
+    # Locked targets and required output codecs stay ticked even with empty sets.
+    assert rules.unticked_count(set(), set(), set(), set()) == 66
+    assert rules.unticked_count(rules.video_formats, rules.audio_formats, rules.video_codecs, rules.audio_codecs) == 0
+    assert rules.unticked_count({"mp4", "mkv"}, {"mp3", "wav", "flac"}, {"h264", "hevc"}, {"aac", "mp3", "pcm", "flac"}) == 60
     assert rules.source == str(path)
     assert len(rules.fingerprint) == 64
 

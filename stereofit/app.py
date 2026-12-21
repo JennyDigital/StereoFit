@@ -58,6 +58,7 @@ from .settings import (
 from .theme import Fonts
 from .ui import (
     EmptyState,
+    FileDetailsWindow,
     InputRow,
     OutputRow,
     Pill,
@@ -218,6 +219,8 @@ class StereoFitApp(_AppRoot):
         self._compat_codec_checks: Dict[str, ctk.CTkCheckBox] = {}
         self._compat_tab = "audio" if self._prefs.audio_only else "video"
         self._compat_view = "containers"
+        self._details_window: Optional[FileDetailsWindow] = None
+        self._details_job_id: Optional[int] = None
 
         # Background FFprobe analysis of newly added files.
         self._probe_pending_keys: Set[str] = set()
@@ -363,7 +366,7 @@ class StereoFitApp(_AppRoot):
         )
         self.ffmpeg_chip.pack(side="left", padx=(0, 8))
 
-        blacklist_text = f"Blacklist loaded · {self._rules.blacklisted_count()} unticked"
+        blacklist_text = self._blacklist_chip_text()
         self.blacklist_chip = Pill(
             chips,
             blacklist_text,
@@ -837,6 +840,7 @@ class StereoFitApp(_AppRoot):
         self._reset_progress_bar()
         self._refresh_convert_button()
         self._update_clear_state()
+        self._refresh_details()
         if reset_status:
             self._set_idle_status()
 
@@ -924,19 +928,22 @@ class StereoFitApp(_AppRoot):
         # ---- input rows (reused by position) ----
         for index, job in enumerate(jobs):
             if index < len(self._input_rows):
-                self._input_rows[index].update_job(job, in_name, in_sub)
+                row = self._input_rows[index]
+                row.update_job(job, in_name, in_sub)
             else:
                 row = InputRow(
                     self.input_scroll,
                     job,
                     self.row_fonts,
                     on_remove=self._remove_input,
+                    on_select=self._show_details,
                     name_limit=in_name,
                     sub_limit=in_sub,
                     scale=self._ui_scale,
                 )
                 row.pack(fill="x", padx=(2, 6), pady=(0, 6))
                 self._input_rows.append(row)
+            row.set_selected(job.id == self._details_job_id)
         if len(self._input_rows) > len(jobs):
             for row in self._input_rows[len(jobs):]:
                 row.destroy()
@@ -1153,6 +1160,75 @@ class StereoFitApp(_AppRoot):
         else:
             self._set_status(" ".join(parts), theme.TEXT_SOFT)
 
+    # --------------------------------------------------------- file details
+    def _show_details(self, job_id: int) -> None:
+        """Open (or retarget) the details window for an input row."""
+        index = job_id - 1
+        if not (0 <= index < len(self._inputs)):
+            return
+        self._details_job_id = job_id
+        for row in self._input_rows:
+            row.set_selected(row.job.id == job_id)
+        if self._details_window is None:
+            try:
+                self._details_window = FileDetailsWindow(
+                    self, self.fonts, on_close=self._on_details_closed
+                )
+            except Exception as exc:  # pragma: no cover - window failure
+                LOGGER.exception("Could not open the file details window")
+                self._details_job_id = None
+                self._set_status(f"Could not open file details: {exc}", theme.RED)
+                return
+        self._refresh_details()
+
+    def _refresh_details(self) -> None:
+        window = self._details_window
+        job_id = self._details_job_id
+        if window is None or job_id is None:
+            return
+        index = job_id - 1
+        if not (0 <= index < len(self._inputs)):
+            self._dismiss_details()
+            return
+        job = self._job_by_id.get(job_id)
+        if job is None:
+            self._dismiss_details()
+            return
+        item = self._inputs[index]
+        try:
+            window.show_file(
+                job,
+                item.info,
+                analyzed=item.analyzed,
+                probe_error=item.probe_error,
+            )
+        except Exception:  # pragma: no cover - defensive
+            LOGGER.exception("Could not update the file details window")
+
+    def _on_details_closed(self) -> None:
+        self._details_window = None
+        self._details_job_id = None
+        for row in self._input_rows:
+            try:
+                row.set_selected(False)
+            except Exception:
+                pass
+
+    def _dismiss_details(self) -> None:
+        window = self._details_window
+        self._details_window = None
+        self._details_job_id = None
+        if window is not None:
+            try:
+                window.close()
+            except Exception:
+                pass
+        for row in self._input_rows:
+            try:
+                row.set_selected(False)
+            except Exception:
+                pass
+
     # --------------------------------------------------- background analysis
     def _schedule_probes(self, items: Sequence[InputFile]) -> None:
         """Queue newly added files for background FFprobe inspection."""
@@ -1211,9 +1287,12 @@ class StereoFitApp(_AppRoot):
             item = by_key.get(key)
             if item is not None and not item.analyzed:
                 item.info = info if info.readable else None
+                item.probe_error = None if info.readable else info.probe_error
                 item.analyzed = True
                 changed = True
 
+        if changed:
+            self._refresh_details()
         if self._probe_pending_keys:
             if changed:
                 self._update_probe_progress_status()
@@ -1258,6 +1337,7 @@ class StereoFitApp(_AppRoot):
             return
         index = job_id - 1
         if 0 <= index < len(self._inputs):
+            self._dismiss_details()
             removed = self._inputs.pop(index)
             self._refresh_plan(reset_status=True)
             self._set_status(f"Removed {removed.path.name}.", theme.TEXT_SOFT)
@@ -1265,6 +1345,7 @@ class StereoFitApp(_AppRoot):
     def _clear_inputs(self) -> None:
         if self._busy or not self._inputs:
             return
+        self._dismiss_details()
         self._inputs = []
         self._refresh_plan(reset_status=True)
         self._set_status("Input list cleared. Add media or drop files to start again.", theme.MUTED)
@@ -1421,6 +1502,19 @@ class StereoFitApp(_AppRoot):
         self._update_compat_labels()
         self._scroll_to_top(self.compat_list)
 
+    def _blacklist_chip_text(self) -> str:
+        unticked = self._rules.unticked_count(
+            self._prefs.compatible_video,
+            self._prefs.compatible_audio,
+            self._prefs.compatible_video_codecs,
+            self._prefs.compatible_audio_codecs,
+        )
+        return f"Blacklist loaded · {unticked} unticked"
+
+    def _update_blacklist_chip(self) -> None:
+        text = self._blacklist_chip_text()
+        self.blacklist_chip.configure(text=text, width=_chip_width(text))
+
     def _update_compat_labels(self) -> None:
         items, compatible, locked, right_label = self._compat_items()
         ticked = sum(
@@ -1428,6 +1522,7 @@ class StereoFitApp(_AppRoot):
         )
         self.compat_count_label.configure(text=f"{ticked} of {len(items)} ticked")
         self.compat_target_label.configure(text=right_label)
+        self._update_blacklist_chip()
 
     def _on_compat_tab(self, value: str) -> None:
         if self._busy:
@@ -1810,6 +1905,7 @@ class StereoFitApp(_AppRoot):
                 pass
             self._poll_after_id = None
         self._shutdown_probes()
+        self._dismiss_details()
         try:
             self.destroy()
         except Exception:

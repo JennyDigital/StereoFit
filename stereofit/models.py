@@ -45,6 +45,8 @@ class InputFile:
     # True once probing was attempted, so a missing ``info`` means unreadable
     # rather than still waiting for FFprobe.
     analyzed: bool = False
+    # FFprobe's failure message when analysis could not read the file.
+    probe_error: Optional[str] = None
 
     @property
     def needs_analysis(self) -> bool:

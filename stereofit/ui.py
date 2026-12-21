@@ -15,6 +15,16 @@ from typing import Callable, Optional, Tuple
 import customtkinter as ctk
 
 from . import theme
+from .details import (
+    container_label,
+    detail_streams,
+    format_bitrate,
+    format_duration,
+    format_size,
+    stream_detail_text,
+    stream_encoding_label,
+    stream_type_label,
+)
 from .models import Action, Job, JobStatus
 from .planner import (
     badge_for,
@@ -145,6 +155,7 @@ class InputRow(tk.Canvas):
         fonts: RowFonts,
         on_remove: Callable[[int], None],
         *,
+        on_select: Optional[Callable[[int], None]] = None,
         name_limit: int = 36,
         sub_limit: Optional[int] = None,
         scale: float = 1.0,
@@ -164,8 +175,10 @@ class InputRow(tk.Canvas):
         self.job = job
         self._fonts = fonts
         self._on_remove = on_remove
+        self._on_select = on_select
         self._row_width = 0
         self._busy = False
+        self._selected = False
         self._hover_remove = False
         self._fields = self._fields_for(job, name_limit, sub_limit)
         self._drawn_state: Optional[Tuple] = None
@@ -194,7 +207,7 @@ class InputRow(tk.Canvas):
         )
 
     def _state(self) -> Tuple:
-        return self._fields + (self._hover_remove, self._busy)
+        return self._fields + (self._hover_remove, self._busy, self._selected)
 
     def _refresh(self) -> None:
         state = self._state()
@@ -222,6 +235,10 @@ class InputRow(tk.Canvas):
     def remove_enabled(self) -> bool:
         return not self._busy
 
+    @property
+    def selected(self) -> bool:
+        return self._selected
+
     # ------------------------------------------------------------- mutations
     def update_job(self, job: Job, name_limit: int, sub_limit: int) -> None:
         """Rebind this row in place to a (possibly re-planned) job."""
@@ -247,10 +264,21 @@ class InputRow(tk.Canvas):
             self._fields = fields
             self._refresh()
 
+    def set_selected(self, selected: bool) -> None:
+        if self._selected == selected:
+            return
+        self._selected = bool(selected)
+        self._refresh()
+
     def invoke_remove(self) -> None:
         """Programmatic equivalent of clicking the row's remove button."""
         if not self._busy:
             self._on_remove(self.job.id)
+
+    def invoke_select(self) -> None:
+        """Programmatic equivalent of clicking the row to show file details."""
+        if self._on_select is not None:
+            self._on_select(self.job.id)
 
     # ----------------------------------------------------------------- events
     def _on_configure(self, event) -> None:
@@ -282,6 +310,11 @@ class InputRow(tk.Canvas):
             self.configure(cursor="")
             self._on_remove(self.job.id)
             return "break"
+        if self._on_select is not None:
+            self._hover_remove = False
+            self.configure(cursor="")
+            self._on_select(self.job.id)
+            return "break"
         return None
 
     # --------------------------------------------------------------- drawing
@@ -294,7 +327,20 @@ class InputRow(tk.Canvas):
         format_text, name_text, sub_text, badge_text, tone = self._fields
         badge_bg, badge_fg = theme.TONES[tone]
 
-        _round_rect(self, 0, 0, width, height, px(12), theme.SURFACE_2)
+        if self._selected:
+            _round_rect(self, 0, 0, width, height, px(12), theme.ACCENT)
+            inset = max(1, px(1.5))
+            _round_rect(
+                self,
+                inset,
+                inset,
+                width - inset,
+                height - inset,
+                px(11),
+                theme.SURFACE_2,
+            )
+        else:
+            _round_rect(self, 0, 0, width, height, px(12), theme.SURFACE_2)
 
         format_left = px(12)
         format_right = format_left + px(46)
@@ -596,6 +642,334 @@ class OutputRow(tk.Canvas):
             anchor="w",
         )
         self._drawn_state = self._state()
+
+
+class FileDetailsWindow(ctk.CTkToplevel):
+    """Non-modal window listing bitrate, encodings and tracks of one input."""
+
+    def __init__(
+        self,
+        master,
+        fonts: Fonts,
+        on_close: Optional[Callable[[], None]] = None,
+    ) -> None:
+        super().__init__(master, fg_color=theme.BG)
+        self._fonts = fonts
+        self._on_close = on_close
+        self._closing = False
+        self._wrap_labels: list = []
+        self._text_fragments: list = []
+        self._stream_count = 0
+        self.title("File details")
+        self.geometry("600x620")
+        self.minsize(420, 340)
+        try:
+            self.transient(master)
+        except Exception:
+            pass
+        self.protocol("WM_DELETE_WINDOW", self.close)
+
+        header = ctk.CTkFrame(self, fg_color="transparent")
+        header.pack(fill="x", padx=20, pady=(18, 10))
+        titles = ctk.CTkFrame(header, fg_color="transparent")
+        titles.pack(side="left", fill="x", expand=True)
+        self.name_label = ctk.CTkLabel(
+            titles,
+            text="",
+            font=fonts.card_title,
+            text_color=theme.TEXT,
+            anchor="w",
+            justify="left",
+        )
+        self.name_label.pack(anchor="w")
+        self.path_label = ctk.CTkLabel(
+            titles,
+            text="",
+            font=fonts.small,
+            text_color=theme.MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=450,
+        )
+        self.path_label.pack(anchor="w", pady=(2, 0))
+        self.close_button = ctk.CTkButton(
+            header,
+            text="Close",
+            command=self.close,
+            width=68,
+            height=30,
+            corner_radius=9,
+            fg_color=theme.SURFACE_2,
+            hover_color=theme.SURFACE_3,
+            border_width=1,
+            border_color=theme.BORDER,
+            text_color=theme.TEXT,
+            font=fonts.small_bold,
+        )
+        self.close_button.pack(side="right", anchor="n", padx=(10, 0))
+
+        self.body = ctk.CTkScrollableFrame(
+            self,
+            fg_color="transparent",
+            corner_radius=0,
+            border_width=0,
+            scrollbar_fg_color="transparent",
+            scrollbar_button_color=theme.SURFACE_3,
+            scrollbar_button_hover_color=theme.BORDER_HOVER,
+        )
+        self.body.pack(fill="both", expand=True, padx=(20, 12), pady=(0, 18))
+        self.bind("<Configure>", self._on_configure)
+
+    # ------------------------------------------------------------- read-only
+    @property
+    def detail_text(self) -> str:
+        """All displayed text, useful for accessibility checks and tests."""
+        return "\n".join(self._text_fragments)
+
+    @property
+    def stream_count(self) -> int:
+        return self._stream_count
+
+    # ------------------------------------------------------------------ update
+    def show_file(
+        self,
+        job: Job,
+        info,
+        *,
+        analyzed: bool,
+        probe_error: Optional[str] = None,
+    ) -> None:
+        """Display *job* and the latest FFprobe *info* (which may be pending)."""
+        self.title(f"File details — {job.input_name}")
+        self.name_label.configure(text=job.input_name)
+        path_text = str(job.input_path)
+        self.path_label.configure(text=path_text)
+        self._text_fragments = [job.input_name, path_text]
+        self._wrap_labels = []
+        self._stream_count = 0
+        self._clear_body()
+
+        ext = job.input_ext or job.input_path.suffix.lower().lstrip(".")
+        if not analyzed:
+            self._add_notice(
+                "Checking this file…",
+                "FFprobe will report its container, bitrate and tracks once inspection finishes.",
+            )
+        elif info is None:
+            detail = "FFprobe could not read this file."
+            if probe_error:
+                detail += f"\n{probe_error}"
+            self._add_notice("Details unavailable", detail)
+
+        streams = detail_streams(info)
+        self._stream_count = len(streams)
+
+        self._add_summary(
+            [
+                ("Container", container_label(info, ext)),
+                ("Overall bitrate", format_bitrate(info.bit_rate if info else None)),
+                ("Duration", format_duration(info.duration if info else None)),
+                ("Size", format_size(info.size if info else None)),
+            ]
+        )
+
+        if streams:
+            self._add_section_header(f"Streams inside ({len(streams)})")
+            for position, stream in enumerate(streams, start=1):
+                self._add_stream_card(position, stream)
+        elif analyzed and info is not None:
+            self._add_notice(
+                "No tracks reported",
+                "FFprobe did not list any audio, video or subtitle tracks for this file.",
+            )
+
+        try:
+            self.deiconify()
+            self.lift()
+        except Exception:
+            pass
+
+    def close(self) -> None:
+        if self._closing:
+            return
+        self._closing = True
+        callback = self._on_close
+        try:
+            self.destroy()
+        except Exception:
+            pass
+        if callback is not None:
+            callback()
+
+    # ---------------------------------------------------------------- content
+    def _clear_body(self) -> None:
+        for child in list(self.body.winfo_children()):
+            child.destroy()
+        self._wrap_labels = []
+
+    def _remember(self, text: str) -> None:
+        if text:
+            self._text_fragments.append(text)
+
+    def _add_notice(self, title: str, detail: str) -> None:
+        card = ctk.CTkFrame(
+            self.body,
+            fg_color=theme.SURFACE_2,
+            corner_radius=14,
+            border_width=1,
+            border_color=theme.BORDER,
+        )
+        card.pack(fill="x", pady=(0, 12))
+        inner = ctk.CTkFrame(card, fg_color="transparent")
+        inner.pack(fill="x", padx=16, pady=12)
+        self._remember(title)
+        self._remember(detail)
+        ctk.CTkLabel(
+            inner,
+            text=title,
+            font=self._fonts.body_bold,
+            text_color=theme.TEXT,
+            anchor="w",
+            justify="left",
+        ).pack(fill="x")
+        label = ctk.CTkLabel(
+            inner,
+            text=detail,
+            font=self._fonts.small,
+            text_color=theme.MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=490,
+        )
+        label.pack(fill="x", pady=(4, 0))
+        self._wrap_labels.append(label)
+
+    def _add_summary(self, rows) -> None:
+        card = ctk.CTkFrame(
+            self.body,
+            fg_color=theme.SURFACE,
+            corner_radius=14,
+            border_width=1,
+            border_color=theme.BORDER,
+        )
+        card.pack(fill="x", pady=(0, 14))
+        inner = ctk.CTkFrame(card, fg_color="transparent")
+        inner.pack(fill="x", padx=16, pady=12)
+        inner.grid_columnconfigure(1, weight=1)
+        for row_index, (label_text, value_text) in enumerate(rows):
+            self._remember(label_text)
+            self._remember(value_text)
+            ctk.CTkLabel(
+                inner,
+                text=label_text.upper(),
+                font=self._fonts.section,
+                text_color=theme.ACCENT,
+                anchor="w",
+                height=14,
+            ).grid(row=row_index * 2, column=0, sticky="w", padx=(0, 16), pady=(4, 0))
+            ctk.CTkLabel(
+                inner,
+                text=value_text,
+                font=self._fonts.body,
+                text_color=theme.TEXT_SOFT,
+                anchor="w",
+                justify="left",
+                wraplength=360,
+            ).grid(row=row_index * 2 + 1, column=0, columnspan=2, sticky="w", pady=(0, 5))
+
+    def _add_section_header(self, text: str) -> None:
+        self._remember(text)
+        ctk.CTkLabel(
+            self.body,
+            text=text,
+            font=self._fonts.small_bold,
+            text_color=theme.MUTED,
+            anchor="w",
+        ).pack(fill="x", pady=(0, 6))
+
+    def _add_stream_card(self, position: int, stream) -> None:
+        type_text = stream_type_label(stream)
+        encoding_text = stream_encoding_label(stream)
+        detail_text = stream_detail_text(stream)
+        self._remember(type_text)
+        self._remember(encoding_text)
+        self._remember(detail_text)
+
+        kind = (stream.kind or "").lower()
+        if kind == "video":
+            tone = "keep"
+        elif kind == "audio":
+            tone = "audio"
+        elif kind == "subtitle":
+            tone = "check"
+        else:
+            tone = "neutral"
+        badge_bg, badge_fg = theme.TONES[tone]
+
+        card = ctk.CTkFrame(
+            self.body,
+            fg_color=theme.SURFACE_2,
+            corner_radius=12,
+            border_width=1,
+            border_color=theme.BORDER,
+        )
+        card.pack(fill="x", pady=(0, 8))
+        inner = ctk.CTkFrame(card, fg_color="transparent")
+        inner.pack(fill="x", padx=14, pady=10)
+
+        head = ctk.CTkFrame(inner, fg_color="transparent")
+        head.pack(fill="x")
+        ctk.CTkLabel(
+            head,
+            text=type_text.upper(),
+            font=self._fonts.badge,
+            text_color=badge_fg,
+            fg_color=badge_bg,
+            corner_radius=7,
+            height=22,
+            width=max(56, len(type_text) * 8 + 20),
+        ).pack(side="left")
+        ctk.CTkLabel(
+            head,
+            text=encoding_text,
+            font=self._fonts.body_bold,
+            text_color=theme.TEXT,
+            anchor="w",
+            justify="left",
+        ).pack(side="left", padx=(10, 8), fill="x", expand=True)
+        ctk.CTkLabel(
+            head,
+            text=f"#{position}",
+            font=self._fonts.small_bold,
+            text_color=theme.DIM,
+            anchor="e",
+        ).pack(side="right")
+
+        detail = ctk.CTkLabel(
+            inner,
+            text=detail_text,
+            font=self._fonts.small,
+            text_color=theme.MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=490,
+        )
+        detail.pack(fill="x", pady=(6, 0))
+        self._wrap_labels.append(detail)
+
+    def _on_configure(self, event) -> None:
+        if event.widget is not self:
+            return
+        wrap = max(180, int(event.width) - 120)
+        for index, label in enumerate(self._wrap_labels):
+            try:
+                label.configure(wraplength=wrap)
+            except Exception:
+                pass
+        try:
+            self.path_label.configure(wraplength=max(120, int(event.width) - 150))
+        except Exception:
+            pass
 
 
 class EmptyState(ctk.CTkFrame):

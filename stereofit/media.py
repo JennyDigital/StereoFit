@@ -12,7 +12,7 @@ import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from .codecs import codec_group_for
 from .models import MediaKind
@@ -31,6 +31,7 @@ class VideoEncoding:
     width: Optional[int] = None
     height: Optional[int] = None
     fps: Optional[float] = None
+    bit_rate: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -42,6 +43,29 @@ class AudioEncoding:
     profile: Optional[str] = None
     channels: Optional[int] = None
     sample_rate: Optional[int] = None
+    bit_rate: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class MediaStream:
+    """One stream (track) inside a media file, including secondary ones."""
+
+    index: int
+    kind: str
+    codec_name: Optional[str] = None
+    codec_group: Optional[str] = None
+    profile: Optional[str] = None
+    pix_fmt: Optional[str] = None
+    width: Optional[int] = None
+    height: Optional[int] = None
+    fps: Optional[float] = None
+    channels: Optional[int] = None
+    channel_layout: Optional[str] = None
+    sample_rate: Optional[int] = None
+    bit_rate: Optional[int] = None
+    language: Optional[str] = None
+    title: Optional[str] = None
+    attached_picture: bool = False
 
 
 @dataclass(frozen=True)
@@ -52,6 +76,12 @@ class MediaInfo:
     audio: Optional[AudioEncoding] = None
     duration: Optional[float] = None
     probe_error: Optional[str] = None
+    # Format-level details used by the file details window.
+    container: Optional[str] = None
+    format_name: Optional[str] = None
+    bit_rate: Optional[int] = None
+    size: Optional[int] = None
+    streams: Tuple[MediaStream, ...] = ()
 
     @property
     def readable(self) -> bool:
@@ -121,11 +151,44 @@ def _clean_probe_error(stderr: str, returncode: int = 0) -> str:
     return message
 
 
-def _video_encoding(stream: Dict[str, Any]) -> VideoEncoding:
-    codec_name = stream.get("codec_name")
+def _tags_for(stream: Dict[str, Any]) -> Dict[str, Any]:
+    tags = stream.get("tags")
+    return tags if isinstance(tags, dict) else {}
+
+
+def _tag_value(tags: Dict[str, Any], name: str) -> Optional[str]:
+    wanted = name.casefold()
+    for key, value in tags.items():
+        if str(key).casefold() == wanted:
+            text = str(value).strip() if value is not None else ""
+            return text or None
+    return None
+
+
+def _stream_bit_rate(stream: Dict[str, Any]) -> Optional[int]:
+    """Read a stream bitrate from FFprobe, falling back to Matroska BPS tags."""
+    bit_rate = _parse_int(stream.get("bit_rate"))
+    if bit_rate is not None:
+        return bit_rate
+    tags = _tags_for(stream)
+    for key, value in tags.items():
+        upper = str(key).upper()
+        if upper == "BPS" or upper.startswith("BPS-") or upper in ("BIT_RATE", "BITRATE"):
+            parsed = _parse_int(value)
+            if parsed is not None:
+                return parsed
+    return None
+
+
+def _stream_fps(stream: Dict[str, Any]) -> Optional[float]:
     fps = parse_frame_rate(stream.get("avg_frame_rate"))
     if fps is None:
         fps = parse_frame_rate(stream.get("r_frame_rate"))
+    return fps
+
+
+def _video_encoding(stream: Dict[str, Any]) -> VideoEncoding:
+    codec_name = stream.get("codec_name")
     return VideoEncoding(
         codec_name=codec_name,
         codec_group=codec_group_for(MediaKind.VIDEO, codec_name),
@@ -133,7 +196,8 @@ def _video_encoding(stream: Dict[str, Any]) -> VideoEncoding:
         pix_fmt=stream.get("pix_fmt"),
         width=_parse_int(stream.get("width")),
         height=_parse_int(stream.get("height")),
-        fps=fps,
+        fps=_stream_fps(stream),
+        bit_rate=_stream_bit_rate(stream),
     )
 
 
@@ -145,6 +209,48 @@ def _audio_encoding(stream: Dict[str, Any]) -> AudioEncoding:
         profile=stream.get("profile"),
         channels=_parse_int(stream.get("channels")),
         sample_rate=_parse_int(stream.get("sample_rate")),
+        bit_rate=_stream_bit_rate(stream),
+    )
+
+
+def _stream_index(stream: Dict[str, Any], fallback: int) -> int:
+    raw = stream.get("index")
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return fallback
+    return value if value >= 0 else fallback
+
+
+def _media_stream(stream: Dict[str, Any], fallback_index: int) -> MediaStream:
+    kind = str(stream.get("codec_type") or "unknown").strip().lower() or "unknown"
+    codec_name = stream.get("codec_name")
+    tags = _tags_for(stream)
+    codec_group: Optional[str] = None
+    if kind == "video":
+        codec_group = codec_group_for(MediaKind.VIDEO, codec_name)
+    elif kind == "audio":
+        codec_group = codec_group_for(MediaKind.AUDIO, codec_name)
+    title = _tag_value(tags, "title")
+    if title is None and kind == "attachment":
+        title = _tag_value(tags, "filename")
+    return MediaStream(
+        index=_stream_index(stream, fallback_index),
+        kind=kind,
+        codec_name=codec_name,
+        codec_group=codec_group,
+        profile=stream.get("profile"),
+        pix_fmt=stream.get("pix_fmt"),
+        width=_parse_int(stream.get("width")),
+        height=_parse_int(stream.get("height")),
+        fps=_stream_fps(stream) if kind == "video" else None,
+        channels=_parse_int(stream.get("channels")),
+        channel_layout=stream.get("channel_layout"),
+        sample_rate=_parse_int(stream.get("sample_rate")),
+        bit_rate=_stream_bit_rate(stream),
+        language=_tag_value(tags, "language"),
+        title=title,
+        attached_picture=_is_attached_picture(stream),
     )
 
 
@@ -203,6 +309,15 @@ def probe_media_file(
     fmt = payload.get("format")
     fmt = fmt if isinstance(fmt, dict) else {}
     duration = _parse_positive_float(fmt.get("duration"))
+    container = fmt.get("format_long_name") or fmt.get("format_name")
+    format_name = fmt.get("format_name")
+    bit_rate = _parse_int(fmt.get("bit_rate"))
+    size = _parse_int(fmt.get("size"))
+    media_streams = tuple(
+        _media_stream(stream, position)
+        for position, stream in enumerate(streams)
+        if isinstance(stream, dict)
+    )
 
     video_stream: Optional[Dict[str, Any]] = None
     audio_stream: Optional[Dict[str, Any]] = None
@@ -219,10 +334,20 @@ def probe_media_file(
         return MediaInfo(
             duration=duration,
             probe_error="No audio or video streams were found in this file.",
+            container=container,
+            format_name=format_name,
+            bit_rate=bit_rate,
+            size=size,
+            streams=media_streams,
         )
 
     return MediaInfo(
         video=_video_encoding(video_stream) if video_stream is not None else None,
         audio=_audio_encoding(audio_stream) if audio_stream is not None else None,
         duration=duration,
+        container=container,
+        format_name=format_name,
+        bit_rate=bit_rate,
+        size=size,
+        streams=media_streams,
     )

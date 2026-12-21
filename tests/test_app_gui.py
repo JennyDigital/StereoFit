@@ -17,7 +17,7 @@ pytest.importorskip("tkinterdnd2")
 
 from stereofit.compatibility import CompatibilityRules
 from stereofit.ffmpeg_backend import FFmpegTools
-from stereofit.media import AudioEncoding, MediaInfo, VideoEncoding
+from stereofit.media import AudioEncoding, MediaInfo, MediaStream, VideoEncoding
 from stereofit.planner import analysis_count
 from stereofit.settings import Preferences, SettingsStore, save_preferences
 
@@ -60,6 +60,7 @@ FAKE_VIDEO_INFO = MediaInfo(
         width=640,
         height=360,
         fps=30.0,
+        bit_rate=900_000,
     ),
     audio=AudioEncoding(
         codec_name="aac",
@@ -67,8 +68,39 @@ FAKE_VIDEO_INFO = MediaInfo(
         profile="LC",
         channels=2,
         sample_rate=48000,
+        bit_rate=128_000,
     ),
     duration=1.0,
+    container="QuickTime / MOV",
+    format_name="mov,mp4,m4a,3gp,3g2,mj2",
+    bit_rate=1_500_000,
+    size=187_500,
+    streams=(
+        MediaStream(
+            index=0,
+            kind="video",
+            codec_name="h264",
+            codec_group="h264",
+            profile="High",
+            pix_fmt="yuv420p",
+            width=640,
+            height=360,
+            fps=30.0,
+            bit_rate=900_000,
+        ),
+        MediaStream(
+            index=1,
+            kind="audio",
+            codec_name="aac",
+            codec_group="aac",
+            profile="LC",
+            channels=2,
+            channel_layout="stereo",
+            sample_rate=48000,
+            bit_rate=128_000,
+            language="eng",
+        ),
+    ),
 )
 FAKE_AUDIO_INFO = MediaInfo(
     audio=AudioEncoding(
@@ -76,8 +108,25 @@ FAKE_AUDIO_INFO = MediaInfo(
         codec_group="mp3",
         channels=2,
         sample_rate=44100,
+        bit_rate=128_000,
     ),
     duration=1.0,
+    container="MP3 (MPEG audio layer 3)",
+    format_name="mp3",
+    bit_rate=128_000,
+    size=16_000,
+    streams=(
+        MediaStream(
+            index=0,
+            kind="audio",
+            codec_name="mp3",
+            codec_group="mp3",
+            channels=2,
+            channel_layout="stereo",
+            sample_rate=44100,
+            bit_rate=128_000,
+        ),
+    ),
 )
 
 
@@ -313,6 +362,9 @@ def test_saved_preferences_are_restored_in_the_ui(app_factory, tmp_path: Path, r
 
     assert app._prefs.audio_only is True
     assert app.audio_var.get() is True
+    # Four saved ticks differ from the blacklist defaults (MKV, FLAC container,
+    # HEVC and FLAC encoding), so the header count reflects the live boxes.
+    assert app.blacklist_chip.cget("text") == "Blacklist loaded · 60 unticked"
     assert app._prefs.output_dir == saved_out
     assert "Saved Out" in app.output_path_label.cget("text")
     assert app._compat_tab == "audio"
@@ -444,6 +496,7 @@ def test_ticks_reset_audio_only_remove_and_clear_wiring(app_factory, tmp_path: P
     app.update()
     assert app._compat_vars["mkv"].get() is True
     assert app.compat_count_label.cget("text") == "2 of 25 ticked"
+    assert app.blacklist_chip.cget("text") == "Blacklist loaded · 63 unticked"
     assert app._jobs[0].action is Action.COPY
     assert app.convert_button.cget("text") == "Convert 1 · Copy 4"
     saved = SettingsStore(settings_path).load()
@@ -455,6 +508,7 @@ def test_ticks_reset_audio_only_remove_and_clear_wiring(app_factory, tmp_path: P
     app.update()
     assert app._compat_vars["mkv"].get() is False
     assert app.compat_count_label.cget("text") == "1 of 25 ticked"
+    assert app.blacklist_chip.cget("text") == "Blacklist loaded · 64 unticked"
     assert app._jobs[0].action is Action.CONVERT_VIDEO
     assert app.convert_button.cget("text") == "Convert 2 · Copy 3"
     assert "mkv" not in SettingsStore(settings_path).load()["compatible_video"]
@@ -469,6 +523,7 @@ def test_ticks_reset_audio_only_remove_and_clear_wiring(app_factory, tmp_path: P
     app.update()
     assert app._compat_codec_vars["hevc"].get() is True
     assert app.compat_count_label.cget("text") == "2 of 13 ticked"
+    assert app.blacklist_chip.cget("text") == "Blacklist loaded · 63 unticked"
     saved = SettingsStore(settings_path).load()
     assert "hevc" in saved["compatible_video_codecs"]
     assert "h264" in saved["compatible_video_codecs"]
@@ -860,3 +915,152 @@ def test_gui_cancel_stops_run_and_marks_pending_jobs(
     assert app.audio_check.cget("state") == "normal"
     assert app.clear_button.cget("state") == "normal"
     assert all(row.remove_enabled for row in app._input_rows)
+
+
+# --------------------------------------------------------------- file details
+def test_single_click_input_row_shows_bitrate_encoding_and_tracks(
+    app_factory, tmp_path: Path
+) -> None:
+    app = app_factory(tools=fake_tools_available())
+    app._prefs.output_dir = tmp_path / "out"
+    app._refresh_plan()
+    folder = tmp_path / "Media"
+    touch(folder / "clip.mp4")
+    touch(folder / "song.flac")
+    app.add_paths([folder])
+    app.update()
+    wait_analyzed(app)
+    app.update()
+
+    assert app._details_window is None
+    first = app._input_rows[0]
+    # A single click on the row body (away from the remove button) opens details.
+    first._on_click(SimpleNamespace(x=80))
+    app.update()
+
+    window = app._details_window
+    assert window is not None
+    assert first.selected is True
+    assert "clip.mp4" in window.detail_text
+    assert "MP4" in window.detail_text and "QuickTime / MOV" in window.detail_text
+    assert "1.5 Mbps" in window.detail_text  # overall file bitrate
+    assert "H.264 / AVC (h264)" in window.detail_text
+    assert "AAC" in window.detail_text
+    assert "640×360" in window.detail_text
+    assert "900 kbps" in window.detail_text
+    assert "Stereo" in window.detail_text and "128 kbps" in window.detail_text
+    assert window.stream_count == 2
+    assert len(app._inputs) == 2  # the click did not remove anything
+
+    # Clicking another row retargets the same window and moves the highlight.
+    second = app._input_rows[1]
+    second.invoke_select()
+    app.update()
+    assert app._details_window is window
+    assert second.selected is True and first.selected is False
+    assert "song.flac" in window.detail_text
+    assert "mp3" in window.detail_text.lower()
+
+    # Removing the row through its button closes the details window.
+    second._on_click(SimpleNamespace(x=10_000))
+    app.update()
+    assert app._details_window is None
+    assert [job.input_name for job in app._jobs] == ["clip.mp4"]
+    assert app._input_rows[0].selected is False
+
+    # Clearing the queue also closes details.
+    app._input_rows[0].invoke_select()
+    app.update()
+    assert app._details_window is not None
+    app.clear_button.invoke()
+    app.update()
+    assert app._details_window is None
+
+
+def test_details_window_updates_when_analysis_finishes(app_factory, tmp_path: Path) -> None:
+    gate = threading.Event()
+
+    def slow_probe(path: Path) -> MediaInfo:
+        gate.wait(timeout=5.0)
+        return fake_probe(path)
+
+    app = app_factory(tools=fake_tools_available(), probe_media=slow_probe)
+    app._prefs.output_dir = tmp_path / "out"
+    app._refresh_plan()
+    folder = tmp_path / "in"
+    touch(folder / "clip.mp4")
+    app.add_paths([folder])
+    app.update()
+    pump_events(app)
+
+    app._input_rows[0].invoke_select()
+    app.update()
+    window = app._details_window
+    assert window is not None
+    assert "Checking this file" in window.detail_text
+    assert window.stream_count == 0
+
+    gate.set()
+    wait_analyzed(app)
+    app.update()
+    assert "H.264 / AVC (h264)" in window.detail_text
+    assert "1.5 Mbps" in window.detail_text
+    assert window.stream_count == 2
+    window.close()
+    app.update()
+    assert app._details_window is None
+    assert app._input_rows[0].selected is False
+
+
+def test_details_window_explains_unreadable_files(app_factory, tmp_path: Path) -> None:
+    def broken_probe(path: Path) -> MediaInfo:
+        return MediaInfo(probe_error="Invalid data found when processing input")
+
+    app = app_factory(tools=fake_tools_available(), probe_media=broken_probe)
+    app._prefs.output_dir = tmp_path / "out"
+    app._refresh_plan()
+    folder = tmp_path / "in"
+    touch(folder / "broken.mp4")
+    app.add_paths([folder])
+    app.update()
+    wait_analyzed(app)
+    app.update()
+
+    app._input_rows[0].invoke_select()
+    app.update()
+    window = app._details_window
+    assert window is not None
+    assert "Details unavailable" in window.detail_text
+    assert "Invalid data found when processing input" in window.detail_text
+    assert window.stream_count == 0
+
+
+def test_blacklist_chip_counts_current_unticked_boxes_including_unticking(
+    app_factory,
+) -> None:
+    app = app_factory(tools=fake_tools_available())
+    app.update()
+    assert app.blacklist_chip.cget("text") == "Blacklist loaded · 64 unticked"
+
+    # Ticking a blacklisted box updates the header immediately.
+    app._compat_checks["mkv"].toggle()
+    app.update()
+    assert app.blacklist_chip.cget("text") == "Blacklist loaded · 63 unticked"
+    app._compat_checks["mkv"].toggle()
+    app.update()
+    assert app.blacklist_chip.cget("text") == "Blacklist loaded · 64 unticked"
+
+    # Unticking a box that starts ticked (WAV) increases the unticked count.
+    app._on_compat_tab("Audio")
+    app.compat_tab.set("Audio")
+    app.update()
+    assert app._compat_vars["wav"].get() is True
+    app._compat_checks["wav"].toggle()
+    app.update()
+    assert app._compat_vars["wav"].get() is False
+    assert app.blacklist_chip.cget("text") == "Blacklist loaded · 65 unticked"
+
+    # Ticking a blacklisted audio box brings it back down.
+    app._compat_checks["flac"].toggle()
+    app.update()
+    assert app.blacklist_chip.cget("text") == "Blacklist loaded · 64 unticked"

@@ -15,7 +15,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, Mapping, Optional, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, Mapping, Optional, Tuple
 
 from .codecs import (
     codec_specs_for,
@@ -388,6 +388,33 @@ class CompatibilityRules:
             + len(self.incompatible_audio)
             + len(self.incompatible_video_codecs)
             + len(self.incompatible_audio_codecs)
+        )
+
+    def unticked_count(
+        self,
+        compatible_video: Iterable[str],
+        compatible_audio: Iterable[str],
+        compatible_video_codecs: Iterable[str] = (),
+        compatible_audio_codecs: Iterable[str] = (),
+    ) -> int:
+        """Return how many compatibility boxes the current ticks leave unticked.
+
+        Locked output targets and required encodings always count as ticked,
+        even if a caller passes incomplete preference sets.
+        """
+        video_ticks = set(compatible_video) | {self.target_video}
+        audio_ticks = set(compatible_audio) | {self.target_audio}
+        video_codec_ticks = set(compatible_video_codecs) | set(
+            required_codecs(MediaKind.VIDEO)
+        )
+        audio_codec_ticks = set(compatible_audio_codecs) | set(
+            required_codecs(MediaKind.AUDIO)
+        )
+        return (
+            len(set(self.video_formats) - video_ticks)
+            + len(set(self.audio_formats) - audio_ticks)
+            + len(set(self.video_codecs) - video_codec_ticks)
+            + len(set(self.audio_codecs) - audio_codec_ticks)
         )
 
     def summary(self) -> str:

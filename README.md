@@ -50,13 +50,18 @@ encodings have ticks.*
 - **Blacklist loaded at start.** The bundled
   [`stereofit/data/blacklist.json`](stereofit/data/blacklist.json) marks known
   incompatible video/audio containers and encoding families as unticked. The
-  app header shows `Blacklist loaded · 64 unticked`; each list shows a tick
-  for every compatible choice and locks the output-required containers and
-  encodings (`MP4`, `H.264`, `AAC`, `MP3`) ticked.
+  app header shows `Blacklist loaded · N unticked`, where `N` always matches
+  the current unticked boxes across all four lists (64 on a fresh start, and
+  updated as ticks are changed or restored); each list shows a tick for every
+  compatible choice and locks the output-required containers and encodings
+  (`MP4`, `H.264`, `AAC`, `MP3`) ticked.
 - **Two clear panes.** The left pane lists each input with its format badge,
   origin folder and planned action (`KEEP`, `CONVERT`, `AUDIO`, or `CHECK`
   while analyzing). Conversions show a short reason such as `HEVC unticked`
-  or `AC-3 unticked`, so it is clear why an MP4 is being converted. The right
+  or `AC-3 unticked`, so it is clear why an MP4 is being converted. Single
+  click any input row to open a details window with its container, overall
+  bitrate, duration, size and every track inside it (video, audio, subtitle,
+  cover art or attachment) with each track's encoding and bitrate. The right
   pane shows the destination folder and every planned output with live
   `Checking` / `Ready` / percentage / `Done` / `Failed` / `Cancelled` status.
 - **Safe bulk processing.** Jobs run sequentially in a background thread with
@@ -206,8 +211,10 @@ including the GPLv3 notice and source information for the FFmpeg build.
    `CONVERT` (converted to MP4 or MP3, depending on whether it is video or
    audio) or `AUDIO` (video track removed, saved as MP3). Converted rows include
    a reason such as `MKV unticked`, `HEVC unticked`, `AC-3 unticked` or
-   `over 1080p`. The output pane on the right lists every planned filename. Use
-   the small `×` on a row to remove an input, or **Clear** to empty the queue.
+   `over 1080p`. Single click a row to see its bitrate, encoding and, for
+   containers, each stream inside it. The output pane on the right lists every
+   planned filename. Use the small `×` on a row to remove an input, or
+   **Clear** to empty the queue.
 3. **Adjust compatibility** — the **Compatibility** card has two selectors.
    The top one chooses **Video** or **Audio**; the second chooses **Containers**
    (extension-level formats such as MP4, MKV, FLAC) or **Encodings** (the
