@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import _tkinter
 import hashlib
+import json
 import os
 import sys
 import threading
@@ -15,6 +16,7 @@ import pytest
 pytest.importorskip("customtkinter")
 pytest.importorskip("tkinterdnd2")
 
+from stereofit import __version__
 from stereofit.compatibility import CompatibilityRules
 from stereofit.ffmpeg_backend import FFmpegTools
 from stereofit.media import AudioEncoding, MediaInfo, MediaStream, VideoEncoding
@@ -1238,3 +1240,177 @@ def test_input_row_remove_cross_is_red_and_dims_while_busy(app_factory, tmp_path
     row.set_busy(True)
     assert row.remove_color != "#F87171"
     assert row.remove_enabled is False
+
+
+def test_file_menu_saves_and_loads_blacklists(
+    app_factory, tmp_path: Path, monkeypatch
+) -> None:
+    settings_path = tmp_path / "settings.json"
+    app = app_factory(settings_path=settings_path, tools=fake_tools_available())
+    out = tmp_path / "out"
+    app._prefs.output_dir = out
+    app._refresh_plan()
+    app.update()
+
+    assert app._menu_bar is not None
+    assert [
+        app._file_menu.entrycget(index, "label") for index in range(3)
+    ] == ["Save", "Save As", "Load"]
+    assert [
+        app._info_menu.entrycget(index, "label") for index in range(2)
+    ] == ["About", "Help"]
+    assert app._file_menu.entrycget(0, "state") == "normal"
+
+    saved_path = tmp_path / "custom-blacklist.json"
+    monkeypatch.setattr(
+        "stereofit.app.filedialog.asksaveasfilename",
+        lambda **kwargs: str(saved_path),
+    )
+    app._file_menu.invoke(1)
+    app.update()
+    assert saved_path.is_file()
+    saved_data = json.loads(saved_path.read_text(encoding="utf-8"))
+    assert saved_data["schema"] == 1
+    assert saved_data["target_video"] == "mp4"
+    assert saved_data["target_audio"] == "mp3"
+    assert app._rules.source == str(saved_path)
+    assert "Blacklist saved" in app.status_label.cget("text")
+
+    # Loading a changed blacklist resets ticks/targets to its defaults while
+    # keeping the output folder.
+    saved_data["incompatible_audio"] = sorted(
+        set(saved_data["incompatible_audio"]) | {"wav"}
+    )
+    loaded_path = tmp_path / "stereo-blacklist.json"
+    loaded_path.write_text(json.dumps(saved_data, indent=2), encoding="utf-8")
+    monkeypatch.setattr(
+        "stereofit.app.filedialog.askopenfilename",
+        lambda **kwargs: str(loaded_path),
+    )
+    app._file_menu.invoke(2)
+    app.update()
+    assert app._rules.source == str(loaded_path)
+    assert app._prefs.compatible_audio == {"mp3"}
+    assert app._prefs.target_audio == "mp3"
+    assert app._prefs.output_dir == out
+    assert app.audio_output_menu.cget("values") == ["MP3"]
+    assert app.audio_output_menu.cget("text") == "MP3"
+    assert "Blacklist loaded from" in app.status_label.cget("text")
+
+    # File -> Save writes the current blacklist back to the loaded path.
+    loaded_path.write_text("stale", encoding="utf-8")
+    app._file_menu.invoke(0)
+    app.update()
+    rewritten = json.loads(loaded_path.read_text(encoding="utf-8"))
+    assert rewritten["incompatible_audio"] == saved_data["incompatible_audio"]
+    assert "Blacklist saved" in app.status_label.cget("text")
+
+    # Invalid blacklists are rejected without replacing the active rules.
+    bad_path = tmp_path / "broken.json"
+    bad_path.write_text("{not valid json", encoding="utf-8")
+    errors: List[Tuple[str, str]] = []
+    monkeypatch.setattr(
+        "stereofit.app.messagebox.showerror",
+        lambda title, message, **kwargs: errors.append((title, message)),
+    )
+    monkeypatch.setattr(
+        "stereofit.app.filedialog.askopenfilename",
+        lambda **kwargs: str(bad_path),
+    )
+    app._file_menu.invoke(2)
+    app.update()
+    assert app._rules.source == str(loaded_path)
+    assert "Could not load blacklist" in app.status_label.cget("text")
+    assert errors and errors[0][0] == "Could not load blacklist"
+
+    # File entries are disabled while a conversion locks the UI.
+    app._refresh_controls_busy(True)
+    assert all(
+        app._file_menu.entrycget(index, "state") == "disabled"
+        for index in range(3)
+    )
+    app._refresh_controls_busy(False)
+    assert all(
+        app._file_menu.entrycget(index, "state") == "normal"
+        for index in range(3)
+    )
+
+
+def test_info_menu_about_and_categorized_help(
+    app_factory,
+) -> None:
+    app = app_factory(tools=fake_tools_available())
+    app.update()
+
+    app._info_menu.invoke(0)
+    app.update()
+    about_window = app._about_window
+    assert about_window is not None
+    assert about_window.scroll is about_window.pane
+    assert hasattr(about_window.scroll, "_parent_canvas")
+    about = about_window.text
+    assert "StereoFit" in about
+    assert f"Build {__version__}" in about
+    assert f"Version: {__version__}" in about
+    assert "MIT License" in about
+    assert "Permission is hereby granted" in about
+    assert "THE SOFTWARE IS PROVIDED" in about
+    assert "MIT License" in app.about_text()
+
+    # Choosing About again focuses the same window.
+    app._info_menu.invoke(0)
+    app.update()
+    assert app._about_window is about_window
+    about_window.close()
+    app.update()
+    assert app._about_window is None
+
+    app._info_menu.invoke(1)
+    app.update()
+    window = app._help_window
+    assert window is not None
+    assert window.categories == [
+        "Overview",
+        "Adding files",
+        "Compatibility",
+        "Output and conversion",
+        "Menus and shortcuts",
+        "Troubleshooting",
+    ]
+    assert window.current_category == "Overview"
+    assert "What StereoFit does" in window.text
+
+    expected = {
+        "Adding files": ["red cross", "File details"],
+        "Compatibility": ["Containers and encodings", "Reset ticks"],
+        "Output and conversion": ["OUTPUT FORMAT", "Audio only", "Cancel"],
+        "Menus and shortcuts": ["Save As", "Load", "Help", "Ctrl+O"],
+        "Troubleshooting": ["FFmpeg", "Drag and drop"],
+    }
+    for category, phrases in expected.items():
+        window.select_category(category)
+        app.update()
+        assert window.current_category == category
+        assert window.category_buttons[category].cget("fg_color") == "#2DD4BF"
+        for phrase in phrases:
+            assert phrase in window.text, (category, phrase)
+
+    # Choosing Help again focuses the same window instead of opening a second.
+    app._info_menu.invoke(1)
+    app.update()
+    assert app._help_window is window
+
+    window.close()
+    app.update()
+    assert app._help_window is None
+
+    app._info_menu.invoke(1)
+    app.update()
+    assert app._help_window is not None
+    app._dismiss_help()
+    assert app._help_window is None
+    app._info_menu.invoke(0)
+    app.update()
+    assert app._about_window is not None
+    app._dismiss_about()
+    assert app._about_window is None

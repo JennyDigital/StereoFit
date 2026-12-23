@@ -79,6 +79,14 @@ encodings have ticks.*
   1920x1080 screen, can be maximized to fill 1080p, and re-fits row text when
   resized down to 1180x720. A custom dark theme and generated app icon keep it
   readable without relying on the system theme.
+- **Blacklist File menu and built-in help.** The **File** menu can **Save** the
+  active blacklist, **Save As** to a new JSON file, and **Load** another
+  validated blacklist at runtime. Loading changed rules resets compatibility
+  ticks to the new blacklist defaults. The **Info** menu has **About** (name,
+  version, build/runtime details and the MIT license in a scrollable pane) and
+  **Help**, a categorized guide covering
+  adding files, compatibility, output formats, conversion, shortcuts and
+  troubleshooting.
 - **Remembers your stereo.** Container and encoding ticks, the Audio only flag
   and the output folder are saved per user. Saved ticks only apply while the
   blacklist is unchanged, so updating the blacklist starts cleanly from the new
@@ -250,7 +258,9 @@ including the GPLv3 notice and source information for the FFmpeg build.
    copied, already in place or failed, and the output list shows each result.
 
 Keyboard shortcuts: `Ctrl+O` opens the Add files dialog, `Ctrl+Enter` starts
-conversion when idle, and `Esc` cancels a running conversion.
+conversion when idle, and `Esc` cancels a running conversion. The **File**
+menu saves (`Save` / `Save As`) or loads (`Load`) the active blacklist JSON;
+the **Info** menu opens **About** and the categorized **Help** window.
 
 ### What happens to each file?
 

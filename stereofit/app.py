@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import platform
 import queue
 import subprocess
 import sys
@@ -33,7 +35,7 @@ except Exception:  # pragma: no cover - future CustomTkinter layout change
 
 from . import __version__, theme
 from .codecs import codec_short
-from .compatibility import BlacklistError, CompatibilityRules
+from .compatibility import BlacklistError, CompatibilityRules, default_blacklist_path
 from .ffmpeg_backend import (
     ConversionEngine,
     ConversionSetupError,
@@ -57,9 +59,12 @@ from .settings import (
 )
 from .theme import Fonts
 from .ui import (
+    LICENSE_TEXT,
+    AboutWindow,
     EmptyState,
     FileDetailsWindow,
     FormatMenu,
+    HelpWindow,
     InputRow,
     OutputRow,
     Pill,
@@ -222,6 +227,11 @@ class StereoFitApp(_AppRoot):
         self._compat_view = "containers"
         self._details_window: Optional[FileDetailsWindow] = None
         self._details_job_id: Optional[int] = None
+        self._help_window: Optional[HelpWindow] = None
+        self._about_window: Optional[AboutWindow] = None
+        self._menu_bar: Optional[tk.Menu] = None
+        self._file_menu: Optional[tk.Menu] = None
+        self._info_menu: Optional[tk.Menu] = None
 
         # Background FFprobe analysis of newly added files.
         self._probe_pending_keys: Set[str] = set()
@@ -267,6 +277,7 @@ class StereoFitApp(_AppRoot):
         self._build_header()
         self._build_main()
         self._build_footer()
+        self._build_menu_bar()
         self._build_bindings()
 
         # Populate the initial (empty) lists, compatibility checkboxes and status.
@@ -282,6 +293,43 @@ class StereoFitApp(_AppRoot):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
     # ------------------------------------------------------------------ setup
+    def _build_menu_bar(self) -> None:
+        style = dict(
+            tearoff=0,
+            bg=theme.SURFACE_2,
+            fg=theme.TEXT,
+            activebackground=theme.ACCENT,
+            activeforeground=theme.ACCENT_TEXT,
+            disabledforeground=theme.DIM,
+            bd=0,
+            relief="flat",
+            font=(self.fonts.family, 10),
+        )
+        menubar = tk.Menu(self, **style)
+        file_menu = tk.Menu(menubar, **style)
+        file_menu.add_command(label="Save", command=self._save_blacklist)
+        file_menu.add_command(label="Save As", command=self._save_blacklist_as)
+        file_menu.add_command(label="Load", command=self._load_blacklist)
+        menubar.add_cascade(label="File", menu=file_menu)
+
+        info_menu = tk.Menu(menubar, **style)
+        info_menu.add_command(label="About", command=self._show_about)
+        info_menu.add_command(label="Help", command=self._show_help)
+        menubar.add_cascade(label="Info", menu=info_menu)
+
+        self.configure(menu=menubar)
+        self._menu_bar = menubar
+        self._file_menu = file_menu
+        self._info_menu = info_menu
+
+    def _set_blacklist_menu_state(self, state: str) -> None:
+        if self._file_menu is not None:
+            for index in range(3):
+                try:
+                    self._file_menu.entryconfigure(index, state=state)
+                except Exception:
+                    pass
+
     def _set_window_icon(self) -> None:
         try:
             icon = tk.PhotoImage(file=str(theme.icon_path()))
@@ -1185,6 +1233,244 @@ class StereoFitApp(_AppRoot):
             )
             return False
 
+    # ------------------------------------------------------ blacklist / info
+    def _current_blacklist_path(self) -> Path:
+        source = (self._rules.source or "").strip()
+        if source and not source.startswith("<"):
+            try:
+                return Path(source).expanduser()
+            except (OSError, ValueError):
+                pass
+        return default_blacklist_path()
+
+    def save_blacklist_file(self, path: Path) -> bool:
+        """Write the current blacklist rules to *path* atomically."""
+        if self._busy:
+            return False
+        target = Path(path).expanduser()
+        payload = self._rules.to_dict()
+        temp_path = target.with_name(f".{target.name}.tmp")
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            temp_path.write_text(
+                json.dumps(payload, indent=2) + "\n", encoding="utf-8"
+            )
+            os.replace(temp_path, target)
+        except (OSError, ValueError) as exc:
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
+            detail = getattr(exc, "strerror", None) or str(exc)
+            self._set_status(f"Could not save blacklist: {detail}", theme.RED)
+            if not self._closing:
+                try:
+                    messagebox.showerror(
+                        "Could not save blacklist",
+                        f"Could not write {target}:\n{detail}",
+                        parent=self,
+                    )
+                except Exception:
+                    pass
+            return False
+        try:
+            self._rules = CompatibilityRules.from_dict(payload, source=str(target))
+        except BlacklistError:
+            pass
+        self._set_status(
+            f"Blacklist saved to {_display_path(target, 54)}.", theme.TEXT_SOFT
+        )
+        return True
+
+    def _save_blacklist(self) -> None:
+        if self._busy:
+            return
+        self.save_blacklist_file(self._current_blacklist_path())
+
+    def _save_blacklist_as(self) -> None:
+        if self._busy:
+            return
+        current = self._current_blacklist_path()
+        try:
+            selected = filedialog.asksaveasfilename(
+                parent=self,
+                title="Save blacklist as",
+                initialdir=str(current.parent),
+                initialfile=current.name or "blacklist.json",
+                defaultextension=".json",
+                filetypes=[("Blacklist JSON", "*.json"), ("All files", "*.*")],
+            )
+        except Exception as exc:  # pragma: no cover - native dialog failure
+            self._set_status(f"Could not open the save dialog: {exc}", theme.RED)
+            return
+        if not selected:
+            return
+        target = Path(selected).expanduser()
+        if not target.suffix:
+            target = target.with_suffix(".json")
+        self.save_blacklist_file(target)
+
+    def load_blacklist_file(self, path: Path) -> bool:
+        """Validate and apply a blacklist JSON file at runtime."""
+        if self._busy:
+            return False
+        source = Path(path).expanduser()
+        try:
+            loaded = CompatibilityRules.load(source)
+        except BlacklistError as exc:
+            self._set_status(
+                f"Could not load blacklist: {ellipsize_end(str(exc), 200)}", theme.RED
+            )
+            if not self._closing:
+                try:
+                    messagebox.showerror(
+                        "Could not load blacklist", str(exc), parent=self
+                    )
+                except Exception:
+                    pass
+            return False
+
+        changed = loaded.fingerprint != self._rules.fingerprint
+        self._rules = loaded
+        if changed:
+            # Saved ticks belong to the previous blacklist.  Start from the
+            # loaded blacklist's defaults, keeping folder and Audio only.
+            self._prefs.compatible_video = set(loaded.default_video_compatible)
+            self._prefs.compatible_audio = set(loaded.default_audio_compatible)
+            self._prefs.compatible_video_codecs = set(
+                loaded.default_video_codecs_compatible
+            )
+            self._prefs.compatible_audio_codecs = set(
+                loaded.default_audio_codecs_compatible
+            )
+            self._prefs.target_video = loaded.target_video
+            self._prefs.target_audio = loaded.target_audio
+        self._normalise_output_targets()
+        self._sync_output_format_controls()
+        self._rebuild_compat_list()
+        self._refresh_plan(reset_status=True)
+        if self._save_prefs():
+            self._set_status(
+                f"Blacklist loaded from {_display_path(source, 48)} — "
+                f"{self._blacklist_chip_text()}.",
+                theme.TEXT_SOFT,
+            )
+        return True
+
+    def _load_blacklist(self) -> None:
+        if self._busy:
+            return
+        current = self._current_blacklist_path()
+        initial = current.parent if current.parent.is_dir() else Path.home()
+        try:
+            selected = filedialog.askopenfilename(
+                parent=self,
+                title="Load blacklist",
+                initialdir=str(initial),
+                filetypes=[("Blacklist JSON", "*.json"), ("All files", "*.*")],
+            )
+        except Exception as exc:  # pragma: no cover - native dialog failure
+            self._set_status(f"Could not open the load dialog: {exc}", theme.RED)
+            return
+        if selected:
+            self.load_blacklist_file(Path(selected))
+
+    def about_summary_text(self) -> str:
+        try:
+            tk_version = str(self.tk.call("info", "patchlevel"))
+        except Exception:
+            tk_version = "unknown"
+        try:
+            ctk_version = str(ctk.__version__)
+        except Exception:
+            ctk_version = "unknown"
+        ffmpeg = (
+            f"FFmpeg {self._tools.version}"
+            if self._tools.available and self._tools.version
+            else ("FFmpeg available" if self._tools.available else "FFmpeg not found")
+        )
+        return "\n".join(
+            [
+                "StereoFit",
+                f"Build {__version__}",
+                "",
+                "A bulk converter that copies media your car stereo supports and converts only the rest.",
+                "",
+                f"Version: {__version__}",
+                f"Python: {platform.python_version()}",
+                f"Tk: {tk_version}",
+                f"CustomTkinter: {ctk_version}",
+                ffmpeg,
+            ]
+        )
+
+    def about_text(self) -> str:
+        return f"{self.about_summary_text()}\n\nLICENSE\n{LICENSE_TEXT}"
+
+    def _show_about(self) -> None:
+        if self._about_window is not None:
+            try:
+                if self._about_window.winfo_exists():
+                    self._about_window.deiconify()
+                    self._about_window.lift()
+                    return
+            except Exception:
+                self._about_window = None
+        try:
+            self._about_window = AboutWindow(
+                self,
+                self.fonts,
+                self.about_summary_text(),
+                LICENSE_TEXT,
+                on_close=self._on_about_closed,
+            )
+        except Exception as exc:  # pragma: no cover - window failure
+            LOGGER.exception("Could not open the about window")
+            self._about_window = None
+            self._set_status(f"Could not open About: {exc}", theme.RED)
+
+    def _on_about_closed(self) -> None:
+        self._about_window = None
+
+    def _dismiss_about(self) -> None:
+        window = self._about_window
+        self._about_window = None
+        if window is not None:
+            try:
+                window.close()
+            except Exception:
+                pass
+
+    def _show_help(self) -> None:
+        if self._help_window is not None:
+            try:
+                if self._help_window.winfo_exists():
+                    self._help_window.deiconify()
+                    self._help_window.lift()
+                    return
+            except Exception:
+                self._help_window = None
+        try:
+            self._help_window = HelpWindow(
+                self, self.fonts, on_close=self._on_help_closed
+            )
+        except Exception as exc:  # pragma: no cover - window failure
+            LOGGER.exception("Could not open the help window")
+            self._help_window = None
+            self._set_status(f"Could not open help: {exc}", theme.RED)
+
+    def _on_help_closed(self) -> None:
+        self._help_window = None
+
+    def _dismiss_help(self) -> None:
+        window = self._help_window
+        self._help_window = None
+        if window is not None:
+            try:
+                window.close()
+            except Exception:
+                pass
+
     # --------------------------------------------------------- file picking
     def _browse_files(self) -> None:
         if self._busy:
@@ -1836,6 +2122,7 @@ class StereoFitApp(_AppRoot):
         self.audio_check.configure(state=state)
         self.video_output_menu.configure(state=state)
         self.audio_output_menu.configure(state=state)
+        self._set_blacklist_menu_state(state)
         locked = self._current_locked_ids()
         for item_id, checkbox in self._compat_checks.items():
             checkbox.configure(state="disabled" if (busy or item_id in locked) else "normal")
@@ -2102,6 +2389,8 @@ class StereoFitApp(_AppRoot):
             self._poll_after_id = None
         self._shutdown_probes()
         self._dismiss_details()
+        self._dismiss_help()
+        self._dismiss_about()
         try:
             self.destroy()
         except Exception:

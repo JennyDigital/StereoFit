@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import tkinter as tk
 import tkinter.font as tkfont
-from typing import Callable, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 import customtkinter as ctk
 
@@ -1119,6 +1119,600 @@ class FileDetailsWindow(ctk.CTkToplevel):
             self.path_label.configure(wraplength=max(120, int(event.width) - 150))
         except Exception:
             pass
+
+
+LICENSE_TEXT = """MIT License
+
+Copyright (c) 2026 Jennifer Gunn
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE."""
+
+
+class AboutWindow(ctk.CTkToplevel):
+    """About window with program/build information and scrollable license."""
+
+    def __init__(
+        self,
+        master,
+        fonts: Fonts,
+        summary_text: str,
+        license_text: str = LICENSE_TEXT,
+        on_close: Optional[Callable[[], None]] = None,
+    ) -> None:
+        super().__init__(master, fg_color=theme.BG)
+        self._fonts = fonts
+        self._on_close = on_close
+        self._closing = False
+        self._summary_text = summary_text
+        self._license_text = license_text
+        self._wrap_labels: List[ctk.CTkLabel] = []
+        self._text_fragments: List[str] = []
+
+        self.title("About StereoFit")
+        self.geometry("680x620")
+        self.minsize(460, 360)
+        try:
+            self.transient(master)
+        except Exception:
+            pass
+        self.protocol("WM_DELETE_WINDOW", self.close)
+
+        header = ctk.CTkFrame(self, fg_color="transparent")
+        header.pack(fill="x", padx=20, pady=(18, 12))
+        titles = ctk.CTkFrame(header, fg_color="transparent")
+        titles.pack(side="left", fill="x", expand=True)
+        ctk.CTkLabel(
+            titles,
+            text="About StereoFit",
+            font=fonts.card_title,
+            text_color=theme.TEXT,
+            anchor="w",
+            justify="left",
+        ).pack(anchor="w")
+        ctk.CTkLabel(
+            titles,
+            text="Program information and open-source license.",
+            font=fonts.small,
+            text_color=theme.MUTED,
+            anchor="w",
+            justify="left",
+        ).pack(anchor="w", pady=(2, 0))
+        self.close_button = ctk.CTkButton(
+            header,
+            text="Close",
+            command=self.close,
+            width=68,
+            height=30,
+            corner_radius=9,
+            fg_color=theme.SURFACE_2,
+            hover_color=theme.SURFACE_3,
+            border_width=1,
+            border_color=theme.BORDER,
+            text_color=theme.TEXT,
+            font=fonts.small_bold,
+        )
+        self.close_button.pack(side="right", anchor="n", padx=(10, 0))
+
+        self.scroll = ctk.CTkScrollableFrame(
+            self,
+            fg_color=theme.SURFACE,
+            corner_radius=14,
+            border_width=1,
+            border_color=theme.BORDER,
+            scrollbar_fg_color="transparent",
+            scrollbar_button_color=theme.SURFACE_3,
+            scrollbar_button_hover_color=theme.BORDER_HOVER,
+        )
+        self.scroll.pack(fill="both", expand=True, padx=20, pady=(0, 18))
+        self.pane = self.scroll
+
+        self.summary_label = ctk.CTkLabel(
+            self.scroll,
+            text=summary_text,
+            font=fonts.body,
+            text_color=theme.TEXT_SOFT,
+            anchor="w",
+            justify="left",
+            wraplength=560,
+        )
+        self.summary_label.pack(fill="x", padx=18, pady=(16, 14))
+        self._text_fragments.append(summary_text)
+        self._wrap_labels.append(self.summary_label)
+
+        ctk.CTkLabel(
+            self.scroll,
+            text="LICENSE",
+            font=fonts.section,
+            text_color=theme.ACCENT,
+            anchor="w",
+            justify="left",
+            height=16,
+        ).pack(fill="x", padx=18, pady=(0, 6))
+        self._text_fragments.append("LICENSE")
+        self.license_label = ctk.CTkLabel(
+            self.scroll,
+            text=license_text,
+            font=fonts.small,
+            text_color=theme.TEXT_SOFT,
+            anchor="w",
+            justify="left",
+            wraplength=560,
+        )
+        self.license_label.pack(fill="x", padx=18, pady=(0, 18))
+        self._text_fragments.append(license_text)
+        self._wrap_labels.append(self.license_label)
+        self.bind("<Configure>", self._on_configure)
+
+    @property
+    def text(self) -> str:
+        return "\n".join(self._text_fragments)
+
+    @property
+    def detail_text(self) -> str:
+        return self.text
+
+    def close(self) -> None:
+        if self._closing:
+            return
+        self._closing = True
+        callback = self._on_close
+        try:
+            self.destroy()
+        except Exception:
+            pass
+        if callback is not None:
+            callback()
+
+    def _on_configure(self, event) -> None:
+        if event.widget is not self:
+            return
+        wrap = max(220, int(event.width) - 100)
+        for label in self._wrap_labels:
+            try:
+                label.configure(wraplength=wrap)
+            except Exception:
+                pass
+
+
+HELP_TOPICS: Tuple[Tuple[str, Tuple[Tuple[str, Tuple[str, ...]], ...]], ...] = (
+    (
+        "Overview",
+        (
+            (
+                "What StereoFit does",
+                (
+                    "StereoFit prepares video and audio files for a car stereo with "
+                    "limited format support. It copies files your stereo can already "
+                    "play and converts only the ones it cannot.",
+                    "Nothing is written until you press Convert. The Input files and "
+                    "Output files panes preview the complete plan first.",
+                ),
+            ),
+            (
+                "Safe by design",
+                (
+                    "Conversions and copies are written atomically. Failed or cancelled "
+                    "jobs remove their incomplete temporary file, and existing files in "
+                    "the output folder are never overwritten.",
+                ),
+            ),
+        ),
+    ),
+    (
+        "Adding files",
+        (
+            (
+                "Adding media",
+                (
+                    "Drop files or folders onto the Input files card, or use Add files "
+                    "and Add folder. Folders are scanned recursively; hidden folders, "
+                    "system folders and the output folder itself are skipped.",
+                    "The supported video and audio container extensions come from the "
+                    "loaded blacklist. Unsupported files are ignored with a message.",
+                ),
+            ),
+            (
+                "Reviewing inputs",
+                (
+                    "Each row shows the container badge, file name, origin folder, "
+                    "planned action (KEEP, CONVERT, AUDIO or CHECK) and a short reason "
+                    "such as HEVC unticked or over 1080p.",
+                    "Click a row to open File details with its container, overall "
+                    "bitrate, duration, size and every video, audio, subtitle, data or "
+                    "attachment track.",
+                    "Use the small red cross on a row to remove one unintended file, "
+                    "or Clear to empty the whole input list.",
+                ),
+            ),
+        ),
+    ),
+    (
+        "Compatibility",
+        (
+            (
+                "Containers and encodings",
+                (
+                    "Compatibility has two layers: the container extension (MP4, MKV, "
+                    "WAV, ...) and the actual encoding families inside it (H.264, HEVC, "
+                    "AAC, AC-3, FLAC, ...).",
+                    "A file is copied unchanged only when its container and its primary "
+                    "video and audio encodings are ticked and it fits the pass-through "
+                    "limits: up to 1920x1080, 30 fps, 8-bit 4:2:0 video and stereo audio "
+                    "up to 48 kHz.",
+                    "Use the Video/Audio and Containers/Encodings selectors to tick "
+                    "what your stereo plays. Unticked containers and encodings are "
+                    "converted; the reason is shown under each input file name.",
+                ),
+            ),
+            (
+                "Locked items and Reset ticks",
+                (
+                    "The selected output container and the required output encodings "
+                    "(H.264, AAC and MP3) are locked ticked. Reset ticks restores all "
+                    "four lists to the loaded blacklist defaults.",
+                ),
+            ),
+        ),
+    ),
+    (
+        "Output and conversion",
+        (
+            (
+                "Output formats",
+                (
+                    "Choose a video output container and an audio output container under "
+                    "OUTPUT FORMAT in the Output files card. Each drop-down lists the "
+                    "containers currently ticked in that kind's compatible list.",
+                    "Defaults are MP4 for video and MP3 for audio. Tick another "
+                    "compatible container such as MKV or FLAC and it immediately joins "
+                    "the corresponding output format list.",
+                    "Output files are placed flat in the output folder. Name collisions "
+                    "get a suffix such as name (1).mp4 so nothing is overwritten.",
+                ),
+            ),
+            (
+                "Audio only",
+                (
+                    "Tick Audio only to strip the video track from every video input "
+                    "and save its audio in the selected audio output format. Compatible "
+                    "audio inputs still pass through unchanged.",
+                ),
+            ),
+            (
+                "Destination folder",
+                (
+                    "The SAVE TO box shows the current output folder. Change picks "
+                    "another folder or drive, and Open opens it in your file manager. "
+                    "The folder is created when conversion starts if it does not exist.",
+                ),
+            ),
+            (
+                "Running a batch",
+                (
+                    "Added files are inspected with FFprobe in the background; Convert "
+                    "stays disabled until every file has been checked. Press Convert "
+                    "(or Ctrl+Enter) to run the batch.",
+                    "Output rows show Checking, Ready, progress percentage, Done, Failed "
+                    "or Cancelled. The footer shows overall progress and the final "
+                    "summary.",
+                ),
+            ),
+            (
+                "Cancel and failures",
+                (
+                    "Cancel (or Esc) stops the current FFmpeg process, deletes its "
+                    "incomplete temporary file and marks remaining jobs cancelled. "
+                    "Completed outputs are kept.",
+                    "A single failure does not stop the rest of the batch. When the "
+                    "batch finishes with errors, a dialog lists them and each failed row "
+                    "keeps its error message.",
+                ),
+            ),
+        ),
+    ),
+    (
+        "Menus and shortcuts",
+        (
+            (
+                "File menu",
+                (
+                    "Save writes the current blacklist rules to the blacklist file in "
+                    "use. Save As writes them to a new JSON file and makes that file the "
+                    "current blacklist. Load validates and loads another blacklist JSON "
+                    "file.",
+                    "Loading a blacklist with different rules resets compatibility ticks "
+                    "to that blacklist's defaults while keeping the output folder and "
+                    "Audio only preference.",
+                ),
+            ),
+            (
+                "Info menu",
+                (
+                    "About shows the program name, version, build information and the "
+                    "project license in a scrollable pane. Help opens this categorized "
+                    "guide.",
+                ),
+            ),
+            (
+                "Keyboard shortcuts",
+                (
+                    "Ctrl+O opens Add files. Ctrl+Enter starts a conversion when idle. "
+                    "Esc cancels a running conversion.",
+                ),
+            ),
+        ),
+    ),
+    (
+        "Troubleshooting",
+        (
+            (
+                "FFmpeg",
+                (
+                    "StereoFit needs FFmpeg and FFprobe on PATH. The header shows the "
+                    "detected version. If they are missing, conversion is disabled and "
+                    "the footer explains what to install.",
+                ),
+            ),
+            (
+                "Drag and drop",
+                (
+                    "If TkDND cannot load, the header shows Drag & drop unavailable. Add "
+                    "files and Add folder still work. On Linux, TkDND needs the standard "
+                    "X11 client libraries.",
+                ),
+            ),
+            (
+                "Problems with a file",
+                (
+                    "If FFprobe cannot inspect a file, its row shows inspection failed "
+                    "and it is still converted. If conversion fails, the error appears "
+                    "on the output row and in the completion dialog. Corrupt or "
+                    "unsupported files cannot be converted.",
+                ),
+            ),
+            (
+                "Saved settings",
+                (
+                    "Compatibility ticks, output formats, Audio only and the output "
+                    "folder are saved per user. Saved ticks apply only while the "
+                    "blacklist fingerprint matches, so changing or loading a blacklist "
+                    "starts cleanly from its defaults.",
+                ),
+            ),
+        ),
+    ),
+)
+
+
+class HelpWindow(ctk.CTkToplevel):
+    """Categorized in-app help window with a topic sidebar and scrollable guide."""
+
+    def __init__(
+        self,
+        master,
+        fonts: Fonts,
+        on_close: Optional[Callable[[], None]] = None,
+    ) -> None:
+        super().__init__(master, fg_color=theme.BG)
+        self._fonts = fonts
+        self._on_close = on_close
+        self._closing = False
+        self._wrap_labels: List[ctk.CTkLabel] = []
+        self._text_fragments: List[str] = []
+        self.category_buttons: Dict[str, ctk.CTkButton] = {}
+        self.current_category: Optional[str] = None
+        self.categories = [name for name, _sections in HELP_TOPICS]
+        self._sections_by_category = dict(HELP_TOPICS)
+
+        self.title("StereoFit Help")
+        self.geometry("860x650")
+        self.minsize(640, 440)
+        try:
+            self.transient(master)
+        except Exception:
+            pass
+        self.protocol("WM_DELETE_WINDOW", self.close)
+
+        header = ctk.CTkFrame(self, fg_color="transparent")
+        header.pack(fill="x", padx=20, pady=(18, 12))
+        titles = ctk.CTkFrame(header, fg_color="transparent")
+        titles.pack(side="left", fill="x", expand=True)
+        ctk.CTkLabel(
+            titles,
+            text="StereoFit Help",
+            font=fonts.card_title,
+            text_color=theme.TEXT,
+            anchor="w",
+            justify="left",
+        ).pack(anchor="w")
+        ctk.CTkLabel(
+            titles,
+            text="Choose a category to read about StereoFit's features.",
+            font=fonts.small,
+            text_color=theme.MUTED,
+            anchor="w",
+            justify="left",
+        ).pack(anchor="w", pady=(2, 0))
+        self.close_button = ctk.CTkButton(
+            header,
+            text="Close",
+            command=self.close,
+            width=68,
+            height=30,
+            corner_radius=9,
+            fg_color=theme.SURFACE_2,
+            hover_color=theme.SURFACE_3,
+            border_width=1,
+            border_color=theme.BORDER,
+            text_color=theme.TEXT,
+            font=fonts.small_bold,
+        )
+        self.close_button.pack(side="right", anchor="n", padx=(10, 0))
+
+        main = ctk.CTkFrame(self, fg_color="transparent")
+        main.pack(fill="both", expand=True, padx=20, pady=(0, 18))
+        main.grid_columnconfigure(1, weight=1)
+        main.grid_rowconfigure(0, weight=1)
+
+        sidebar = ctk.CTkFrame(
+            main,
+            width=176,
+            fg_color=theme.SURFACE,
+            corner_radius=14,
+            border_width=1,
+            border_color=theme.BORDER,
+        )
+        sidebar.grid(row=0, column=0, sticky="ns", padx=(0, 14))
+        sidebar.grid_propagate(False)
+        ctk.CTkLabel(
+            sidebar,
+            text="CATEGORIES",
+            font=fonts.section,
+            text_color=theme.ACCENT,
+            height=14,
+            anchor="w",
+        ).pack(fill="x", padx=14, pady=(14, 6))
+        for name in self.categories:
+            button = ctk.CTkButton(
+                sidebar,
+                text=name,
+                command=lambda topic=name: self.select_category(topic),
+                height=34,
+                corner_radius=9,
+                anchor="w",
+                fg_color="transparent",
+                hover_color=theme.SURFACE_3,
+                text_color=theme.TEXT_SOFT,
+                text_color_disabled=theme.DIM,
+                font=fonts.small_bold,
+            )
+            button.pack(fill="x", padx=10, pady=(0, 4))
+            self.category_buttons[name] = button
+
+        self.body = ctk.CTkScrollableFrame(
+            main,
+            fg_color=theme.SURFACE,
+            corner_radius=14,
+            border_width=1,
+            border_color=theme.BORDER,
+            scrollbar_fg_color="transparent",
+            scrollbar_button_color=theme.SURFACE_3,
+            scrollbar_button_hover_color=theme.BORDER_HOVER,
+        )
+        self.body.grid(row=0, column=1, sticky="nsew")
+        self.bind("<Configure>", self._on_configure)
+        self.select_category(self.categories[0])
+
+    # ------------------------------------------------------------- read-only
+    @property
+    def text(self) -> str:
+        """All text in the currently selected help category."""
+        return "\n".join(self._text_fragments)
+
+    @property
+    def content_text(self) -> str:
+        return self.text
+
+    # -------------------------------------------------------------- mutations
+    def select_category(self, name: str) -> None:
+        if name not in self._sections_by_category:
+            return
+        self.current_category = name
+        for category, button in self.category_buttons.items():
+            active = category == name
+            button.configure(
+                fg_color=theme.ACCENT if active else "transparent",
+                hover_color=theme.ACCENT_HOVER if active else theme.SURFACE_3,
+                text_color=theme.ACCENT_TEXT if active else theme.TEXT_SOFT,
+            )
+        self._render_category(name)
+        try:
+            self.body._parent_canvas.yview_moveto(0.0)
+        except Exception:
+            pass
+
+    def close(self) -> None:
+        if self._closing:
+            return
+        self._closing = True
+        callback = self._on_close
+        try:
+            self.destroy()
+        except Exception:
+            pass
+        if callback is not None:
+            callback()
+
+    # --------------------------------------------------------------- drawing
+    def _remember(self, text: str) -> None:
+        if text:
+            self._text_fragments.append(text)
+
+    def _render_category(self, name: str) -> None:
+        for child in list(self.body.winfo_children()):
+            child.destroy()
+        self._wrap_labels = []
+        self._text_fragments = []
+
+        self._remember(name)
+        ctk.CTkLabel(
+            self.body,
+            text=name,
+            font=self._fonts.card_title,
+            text_color=theme.TEXT,
+            anchor="w",
+            justify="left",
+        ).pack(fill="x", padx=18, pady=(16, 10))
+
+        for heading, paragraphs in self._sections_by_category[name]:
+            self._remember(heading)
+            ctk.CTkLabel(
+                self.body,
+                text=heading,
+                font=self._fonts.body_bold,
+                text_color=theme.ACCENT,
+                anchor="w",
+                justify="left",
+            ).pack(fill="x", padx=18, pady=(8, 4))
+            for paragraph in paragraphs:
+                self._remember(paragraph)
+                label = ctk.CTkLabel(
+                    self.body,
+                    text=paragraph,
+                    font=self._fonts.body,
+                    text_color=theme.TEXT_SOFT,
+                    anchor="w",
+                    justify="left",
+                    wraplength=520,
+                )
+                label.pack(fill="x", padx=18, pady=(0, 8))
+                self._wrap_labels.append(label)
+
+    def _on_configure(self, event) -> None:
+        if event.widget is not self:
+            return
+        wrap = max(220, int(event.width) - 306)
+        for label in self._wrap_labels:
+            try:
+                label.configure(wraplength=wrap)
+            except Exception:
+                pass
 
 
 class EmptyState(ctk.CTkFrame):
