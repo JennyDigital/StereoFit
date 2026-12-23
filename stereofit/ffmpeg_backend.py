@@ -122,8 +122,196 @@ class FFmpegTools:
         return cls(ffmpeg=ffmpeg, ffprobe=ffprobe, version=version)
 
 
+def _output_extension(path: Path) -> str:
+    return path.suffix.lower().lstrip(".")
+
+
+def _video_encoder_args(ext: str) -> List[str]:
+    """FFmpeg output options for *ext* after the input mappings.
+
+    The default (MP4) profile is the conservative H.264 Baseline + AAC one.
+    Other non-blacklisted output containers get a compatible, sensible codec
+    pair instead of failing on an unsupported muxing/codec combination.
+    """
+    h264 = [
+        "-c:v",
+        "libx264",
+        "-preset",
+        "medium",
+        "-crf",
+        "23",
+        "-profile:v",
+        "baseline",
+        "-level:v",
+        "4.0",
+        "-pix_fmt",
+        "yuv420p",
+    ]
+    aac = [
+        "-c:a",
+        "aac",
+        "-b:a",
+        VIDEO_AUDIO_BITRATE,
+        "-ac",
+        "2",
+        "-ar",
+        "48000",
+    ]
+    if ext in ("mp4", "mov", "m4v"):
+        args = ["-vf", VIDEO_FILTER] + h264 + aac + ["-movflags", "+faststart"]
+        if ext == "m4v":
+            args += ["-f", "mp4"]
+        return args + ["-max_muxing_queue_size", "2048"]
+    if ext in ("mkv", "ts", "mts", "m2ts", "flv", "3gp", "3g2", "f4v"):
+        args = ["-vf", VIDEO_FILTER] + h264 + aac
+        if ext == "f4v":
+            args += ["-f", "mp4"]
+        return args + ["-max_muxing_queue_size", "2048"]
+    if ext == "avi":
+        return (
+            ["-vf", VIDEO_FILTER]
+            + h264
+            + [
+                "-c:a",
+                "libmp3lame",
+                "-b:a",
+                AUDIO_BITRATE,
+                "-ac",
+                "2",
+                "-ar",
+                "44100",
+                "-max_muxing_queue_size",
+                "2048",
+            ]
+        )
+    if ext in ("wmv", "asf"):
+        return [
+            "-vf",
+            VIDEO_FILTER,
+            "-c:v",
+            "wmv2",
+            "-b:v",
+            "5M",
+            "-c:a",
+            "wmav2",
+            "-b:a",
+            AUDIO_BITRATE,
+            "-ac",
+            "2",
+            "-ar",
+            "44100",
+        ]
+    if ext == "webm":
+        return [
+            "-vf",
+            VIDEO_FILTER,
+            "-c:v",
+            "libvpx-vp9",
+            "-b:v",
+            "0",
+            "-crf",
+            "32",
+            "-row-mt",
+            "1",
+            "-c:a",
+            "libopus",
+            "-b:a",
+            "128k",
+            "-ac",
+            "2",
+            "-ar",
+            "48000",
+        ]
+    if ext == "ogv":
+        return [
+            "-vf",
+            VIDEO_FILTER,
+            "-c:v",
+            "libtheora",
+            "-q:v",
+            "7",
+            "-c:a",
+            "libvorbis",
+            "-b:a",
+            AUDIO_BITRATE,
+            "-ac",
+            "2",
+            "-ar",
+            "44100",
+        ]
+    if ext in ("mpg", "mpeg", "mpe"):
+        return [
+            "-vf",
+            VIDEO_FILTER,
+            "-c:v",
+            "mpeg2video",
+            "-q:v",
+            "3",
+            "-c:a",
+            "libmp3lame",
+            "-b:a",
+            AUDIO_BITRATE,
+            "-ac",
+            "2",
+            "-ar",
+            "44100",
+        ]
+    if ext == "m2v":
+        return [
+            "-vf",
+            VIDEO_FILTER,
+            "-c:v",
+            "mpeg2video",
+            "-q:v",
+            "3",
+            "-an",
+        ]
+    if ext == "vob":
+        return [
+            "-vf",
+            VIDEO_FILTER,
+            "-c:v",
+            "mpeg2video",
+            "-q:v",
+            "3",
+            "-c:a",
+            "mp2",
+            "-b:a",
+            AUDIO_BITRATE,
+            "-ac",
+            "2",
+            "-ar",
+            "48000",
+        ]
+    if ext == "mxf":
+        return [
+            "-vf",
+            VIDEO_FILTER,
+            "-c:v",
+            "mpeg2video",
+            "-q:v",
+            "3",
+            "-c:a",
+            "pcm_s16le",
+            "-ac",
+            "2",
+            "-ar",
+            "48000",
+            "-f",
+            "mxf",
+        ]
+    return ["-vf", VIDEO_FILTER] + h264 + aac + ["-max_muxing_queue_size", "2048"]
+
+
 def build_video_command(tools: FFmpegTools, source: Path, destination: Path) -> List[str]:
-    """Command that transcodes *source* to a broadly compatible MP4."""
+    """Command that transcodes *source* to the destination container.
+
+    The destination extension picks the output profile; MP4 remains the
+    conservative H.264 Baseline + AAC target.  Non-blacklisted destination
+    formats such as MKV or MOV use the same H.264/AAC encodings where the
+    container supports them.
+    """
+    ext = _output_extension(destination)
     return [
         tools.ffmpeg or "ffmpeg",
         "-hide_banner",
@@ -146,38 +334,123 @@ def build_video_command(tools: FFmpegTools, source: Path, destination: Path) -> 
         "-1",
         "-map_chapters",
         "-1",
-        "-vf",
-        VIDEO_FILTER,
-        "-c:v",
-        "libx264",
-        "-preset",
-        "medium",
-        "-crf",
-        "23",
-        "-profile:v",
-        "baseline",
-        "-level:v",
-        "4.0",
-        "-pix_fmt",
-        "yuv420p",
-        "-c:a",
-        "aac",
-        "-b:a",
-        VIDEO_AUDIO_BITRATE,
-        "-ac",
-        "2",
-        "-ar",
-        "48000",
-        "-movflags",
-        "+faststart",
-        "-max_muxing_queue_size",
-        "2048",
-        str(destination),
-    ]
+    ] + _video_encoder_args(ext) + [str(destination)]
+
+
+def _audio_encoder_args(ext: str) -> List[str]:
+    """FFmpeg output options for an audio-only destination extension."""
+    profiles = {
+        "mp3": [
+            "-c:a",
+            "libmp3lame",
+            "-b:a",
+            AUDIO_BITRATE,
+            "-ar",
+            "44100",
+            "-ac",
+            "2",
+            "-id3v2_version",
+            "3",
+            "-write_id3v1",
+            "1",
+        ],
+        "wav": ["-c:a", "pcm_s16le", "-ar", "44100", "-ac", "2"],
+        "flac": ["-c:a", "flac", "-ar", "44100", "-ac", "2"],
+        "m4a": [
+            "-c:a",
+            "aac",
+            "-b:a",
+            AUDIO_BITRATE,
+            "-ar",
+            "44100",
+            "-ac",
+            "2",
+            "-movflags",
+            "+faststart",
+        ],
+        "aac": ["-c:a", "aac", "-b:a", AUDIO_BITRATE, "-ar", "44100", "-ac", "2"],
+        "ogg": [
+            "-c:a",
+            "libvorbis",
+            "-b:a",
+            AUDIO_BITRATE,
+            "-ar",
+            "44100",
+            "-ac",
+            "2",
+        ],
+        "oga": [
+            "-c:a",
+            "libvorbis",
+            "-b:a",
+            AUDIO_BITRATE,
+            "-ar",
+            "44100",
+            "-ac",
+            "2",
+        ],
+        "opus": [
+            "-c:a",
+            "libopus",
+            "-b:a",
+            "128k",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+        ],
+        "wma": [
+            "-c:a",
+            "wmav2",
+            "-b:a",
+            AUDIO_BITRATE,
+            "-ar",
+            "44100",
+            "-ac",
+            "2",
+        ],
+        "aiff": ["-c:a", "pcm_s16be", "-ar", "44100", "-ac", "2"],
+        "aif": ["-c:a", "pcm_s16be", "-ar", "44100", "-ac", "2"],
+        "alac": ["-c:a", "alac", "-ar", "44100", "-ac", "2"],
+        "ac3": ["-c:a", "ac3", "-b:a", AUDIO_BITRATE, "-ar", "48000", "-ac", "2"],
+        "amr": [
+            "-c:a",
+            "libopencore_amrnb",
+            "-b:a",
+            "12.2k",
+            "-ar",
+            "8000",
+            "-ac",
+            "1",
+        ],
+        "mka": [
+            "-c:a",
+            "libmp3lame",
+            "-b:a",
+            AUDIO_BITRATE,
+            "-ar",
+            "44100",
+            "-ac",
+            "2",
+        ],
+        "wv": ["-c:a", "wavpack", "-ar", "44100", "-ac", "2"],
+        "caf": ["-c:a", "pcm_s16le", "-ar", "44100", "-ac", "2"],
+    }
+    return list(
+        profiles.get(
+            ext,
+            ["-c:a", "libmp3lame", "-b:a", AUDIO_BITRATE, "-ar", "44100", "-ac", "2"],
+        )
+    )
 
 
 def build_audio_command(tools: FFmpegTools, source: Path, destination: Path) -> List[str]:
-    """Command that extracts/converts the first audio stream to MP3 (no video)."""
+    """Command that extracts/converts the first audio stream to the target format.
+
+    The default target is MP3 (no video); other non-blacklisted destinations
+    such as WAV choose the matching audio encoder and container.
+    """
+    ext = _output_extension(destination)
     return [
         tools.ffmpeg or "ffmpeg",
         "-hide_banner",
@@ -199,20 +472,7 @@ def build_audio_command(tools: FFmpegTools, source: Path, destination: Path) -> 
         "-1",
         "-map_chapters",
         "-1",
-        "-c:a",
-        "libmp3lame",
-        "-b:a",
-        AUDIO_BITRATE,
-        "-ar",
-        "44100",
-        "-ac",
-        "2",
-        "-id3v2_version",
-        "3",
-        "-write_id3v1",
-        "1",
-        str(destination),
-    ]
+    ] + _audio_encoder_args(ext) + [str(destination)]
 
 
 def probe_duration(ffprobe: Optional[str], source: Path) -> Optional[float]:
@@ -324,7 +584,9 @@ def _short_error(text: str, temp_path: Path, output_path: Path, limit: int = 320
     if not cleaned:
         return "FFmpeg could not convert this file."
     if len(cleaned) > limit:
-        cleaned = cleaned[: limit - 1].rstrip() + "…"
+        # FFmpeg prints the decisive diagnostic last (for example an assertion
+        # failure), so keep the end of the output when shortening it.
+        cleaned = "…" + cleaned[-(limit - 1):].lstrip()
     return cleaned
 
 

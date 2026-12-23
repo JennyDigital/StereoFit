@@ -73,6 +73,119 @@ class Pill(ctk.CTkLabel):
         self.configure(text=text, fg_color=fg_color, text_color=text_color)
 
 
+class FormatMenu(ctk.CTkButton):
+    """Compact drop-down selector for output formats.
+
+    A classic Tk popup menu anchored to a CTk button avoids CustomTkinter's
+    CTkOptionMenu, whose redraw path calls ``update_idletasks`` repeatedly while
+    the main window is still being built.  The small API mirrors the useful
+    parts of an option menu (``set``, ``get``, ``cget("values")``).
+    """
+
+    def __init__(
+        self,
+        master,
+        values,
+        command,
+        *,
+        current: str,
+        font: ctk.CTkFont,
+        dropdown_font: ctk.CTkFont,
+        **kwargs,
+    ) -> None:
+        self._values = [str(value) for value in values]
+        self._command = command
+        self._current = str(current)
+        self._menu = tk.Menu(
+            master,
+            tearoff=0,
+            bg=theme.SURFACE_2,
+            fg=theme.TEXT,
+            activebackground=theme.SURFACE_3,
+            activeforeground=theme.TEXT,
+            disabledforeground=theme.DIM,
+            font=dropdown_font,
+            bd=0,
+            relief="flat",
+        )
+        self._rebuild_menu()
+        super().__init__(
+            master,
+            text=self._current,
+            command=self._open_menu,
+            font=font,
+            fg_color=kwargs.pop("fg_color", theme.SURFACE_3),
+            hover_color=kwargs.pop("hover_color", theme.BORDER_HOVER),
+            text_color=kwargs.pop("text_color", theme.TEXT),
+            text_color_disabled=kwargs.pop("text_color_disabled", theme.DIM),
+            corner_radius=kwargs.pop("corner_radius", 8),
+            height=kwargs.pop("height", 30),
+            width=kwargs.pop("width", 96),
+            **kwargs,
+        )
+
+    def _rebuild_menu(self) -> None:
+        self._menu.delete(0, "end")
+        for value in self._values:
+            self._menu.add_command(
+                label=value,
+                command=lambda selected=value: self._select(selected),
+            )
+
+    def _select(self, value: str) -> None:
+        if value == self._current or self.cget("state") == "disabled":
+            return
+        self._current = value
+        super().configure(text=value)
+        if self._command is not None:
+            self._command(value)
+
+    def _open_menu(self, *_args) -> None:
+        if self.cget("state") == "disabled" or not self._values:
+            return
+        try:
+            x = self.winfo_rootx()
+            y = self.winfo_rooty() + self.winfo_height()
+            self._menu.tk_popup(x, y)
+        except Exception:
+            pass
+        finally:
+            try:
+                self._menu.grab_release()
+            except Exception:
+                pass
+
+    def set(self, value: str) -> None:
+        self._current = str(value)
+        super().configure(text=self._current)
+
+    def get(self) -> str:
+        return self._current
+
+    @property
+    def values(self):
+        return list(self._values)
+
+    def configure(self, require_redraw: bool = False, **kwargs):
+        if "values" in kwargs:
+            self._values = [str(value) for value in kwargs.pop("values")]
+            self._rebuild_menu()
+        if "text" in kwargs:
+            # Keep the text and the current selection in sync.
+            self._current = str(kwargs["text"])
+        return super().configure(require_redraw=require_redraw, **kwargs)
+
+    config = configure
+    configure_menu = configure
+
+    def cget(self, key: str):
+        if key == "values":
+            return list(self._values)
+        if key == "value":
+            return self._current
+        return super().cget(key)
+
+
 class RowFonts:
     """Classic Tk fonts (already widget-scaled) for the canvas-drawn rows."""
 
@@ -120,8 +233,12 @@ def _round_rect(
     )
 
 
-def _fit_px(text: str, font: tkfont.Font, max_pixels: float) -> str:
-    """Final pixel-level guard so text cannot reach a neighbouring pill."""
+def _fit_px(text: str, font: tkfont.Font, max_pixels: float, *, keep_end: bool = False) -> str:
+    """Final pixel-level guard so text cannot reach a neighbouring pill.
+
+    With *keep_end* the middle is shortened instead of the end, keeping the
+    final part of long failure messages (such as file and line numbers) visible.
+    """
     if max_pixels <= 0:
         return ""
     if font.measure(text) <= max_pixels:
@@ -130,6 +247,24 @@ def _fit_px(text: str, font: tkfont.Font, max_pixels: float) -> str:
     ellipsis_width = font.measure(ellipsis)
     if ellipsis_width >= max_pixels:
         return ""
+    if keep_end:
+        def middle_candidate(length: int) -> str:
+            if length <= 0:
+                return ellipsis
+            head = max(1, (length - 1) // 3)
+            tail = max(0, length - 1 - head)
+            if tail:
+                return text[:head].rstrip() + ellipsis + text[-tail:].lstrip()
+            return text[:head].rstrip() + ellipsis
+
+        low, high = 0, len(text)
+        while low < high:
+            middle = (low + high + 1) // 2
+            if font.measure(middle_candidate(middle)) <= max_pixels:
+                low = middle
+            else:
+                high = middle - 1
+        return middle_candidate(low)
     low, high = 0, len(text)
     while low < high:
         middle = (low + high + 1) // 2
@@ -234,6 +369,11 @@ class InputRow(tk.Canvas):
     @property
     def remove_enabled(self) -> bool:
         return not self._busy
+
+    @property
+    def remove_color(self) -> str:
+        """Colour of the red remove cross (dimmed while busy)."""
+        return theme.DIM if self._busy else theme.RED
 
     @property
     def selected(self) -> bool:
@@ -410,15 +550,15 @@ class InputRow(tk.Canvas):
                 px(8),
                 theme.RED_BG,
             )
-        remove_color = theme.DIM if self._busy else (
-            theme.RED if self._hover_remove else theme.MUTED
-        )
+        # Keep the remove cross visibly red on every input row; it is a small
+        # destructive affordance, not a passive decoration.  It dims only while
+        # a conversion run locks the list.
         self.create_text(
             remove_center_x,
             center_y - px(1),
             text="×",
             font=self._fonts.button,
-            fill=remove_color,
+            fill=self.remove_color,
         )
         self._drawn_state = self._state()
 
@@ -489,7 +629,7 @@ class OutputRow(tk.Canvas):
         self._status_tone = tone
 
         if status is JobStatus.FAILED and message:
-            self._sub_text = ellipsize_end(message, 48)
+            self._sub_text = ellipsize_middle(message, 48)
             self._sub_color = theme.RED
         elif status is JobStatus.CANCELLED:
             self._sub_text = "Not finished"
@@ -633,10 +773,16 @@ class OutputRow(tk.Canvas):
             fill=theme.TEXT,
             anchor="w",
         )
+        sub_text = _fit_px(
+            self._sub_text,
+            self._fonts.small,
+            max_text_px,
+            keep_end=self._status is JobStatus.FAILED,
+        )
         self.create_text(
             text_left,
             px(42),
-            text=_fit_px(self._sub_text, self._fonts.small, max_text_px),
+            text=sub_text,
             font=self._fonts.small,
             fill=self._sub_color,
             anchor="w",
@@ -760,6 +906,9 @@ class FileDetailsWindow(ctk.CTkToplevel):
             if probe_error:
                 detail += f"\n{probe_error}"
             self._add_notice("Details unavailable", detail)
+
+        if job.status is JobStatus.FAILED and job.message:
+            self._add_notice("Last conversion failed", job.message)
 
         streams = detail_streams(info)
         self._stream_count = len(streams)

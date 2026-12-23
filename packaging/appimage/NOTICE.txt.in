@@ -15,10 +15,13 @@ without a separate Python, Tk or FFmpeg installation:
 - packaging 26.3, Apache-2.0 or BSD-2-Clause License
 - tkinterdnd2 0.7.0 and TkDND 2.10.3, MIT License (see bundled dist-info)
 - Pillow 11.3.0, HPND License - https://python-pillow.org
-- FFmpeg @FFMPEG_VERSION@ static build, GNU General Public License version 3.
-  The build was obtained from https://johnvansickle.com/ffmpeg/ where the
-  corresponding source code and build information are available. See
-  ffmpeg-GPLv3.txt and ffmpeg-readme.txt in this directory.
+- FFmpeg @FFMPEG_VERSION@ static build (@FFMPEG_BUILD@), GNU General Public
+  License version 3. The build was obtained from FFmpeg-Builds:
+  https://github.com/FFmpeg-Builds/FFmpeg-Builds
+  Corresponding FFmpeg source code is available from
+  https://ffmpeg.org/download.html and the build scripts from the
+  FFmpeg-Builds project. See ffmpeg-GPLv3.txt and ffmpeg-readme.txt in this
+  directory.
 
 License files for the Python packages are included alongside their metadata in
 usr/python/lib/python3.11/site-packages/*.dist-info.

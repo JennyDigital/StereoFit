@@ -704,3 +704,95 @@ def test_sublines_fit_narrow_panes_without_losing_key_information(rules) -> None
     in_place_jobs = plan([inp("/out/keep.mp4", MediaKind.VIDEO)], rules, out="/out")
     assert len(output_subline(in_place_jobs[0], 24)) <= 24
     assert len(output_subline(in_place_jobs[0], 16)) <= 16
+
+
+def test_selected_output_targets_change_converted_extensions_only(rules) -> None:
+    inputs = [
+        inp("/in/movie.mkv", MediaKind.VIDEO),
+        inp("/in/clip.mp4", MediaKind.VIDEO),
+        inp("/in/song.flac", MediaKind.AUDIO),
+        inp("/in/tune.mp3", MediaKind.AUDIO),
+    ]
+    jobs = plan_jobs(
+        inputs,
+        rules,
+        {"mp4"},
+        {"mp3", "wav"},
+        False,
+        Path("/out"),
+        compatible_video_codecs={"h264"},
+        compatible_audio_codecs={"aac", "mp3", "pcm"},
+        target_video="mp4",
+        target_audio="wav",
+    )
+    assert [(job.output_name, job.action, job.output_ext) for job in jobs] == [
+        ("movie.mp4", Action.CONVERT_VIDEO, "mp4"),
+        ("clip.mp4", Action.COPY, "mp4"),
+        ("song.wav", Action.CONVERT_AUDIO, "wav"),
+        ("tune.mp3", Action.COPY, "mp3"),
+    ]
+    assert "→ movie.mp4" in input_subline(jobs[0])
+    assert "→ song.wav" in input_subline(jobs[2])
+
+
+def test_selected_video_target_from_custom_non_blacklisted_format() -> None:
+    rules = CompatibilityRules.from_dict(
+        {
+            "schema": 1,
+            "target_video": "mp4",
+            "target_audio": "mp3",
+            "video_formats": ["mp4", "mkv"],
+            "incompatible_video": [],
+            "audio_formats": ["mp3"],
+            "incompatible_audio": [],
+            "video_codecs": ["h264"],
+            "incompatible_video_codecs": [],
+            "audio_codecs": ["aac", "mp3"],
+            "incompatible_audio_codecs": [],
+        }
+    )
+    jobs = plan_jobs(
+        [inp("/in/old.avi", MediaKind.VIDEO, info=video_info("hevc"))],
+        rules,
+        rules.default_video_compatible,
+        rules.default_audio_compatible,
+        False,
+        Path("/out"),
+        compatible_video_codecs={"h264"},
+        compatible_audio_codecs={"aac", "mp3"},
+        target_video="mkv",
+    )
+    assert jobs[0].output_name == "old.mkv"
+    assert jobs[0].output_ext == "mkv"
+    assert jobs[0].action is Action.CONVERT_VIDEO
+
+
+def test_unselected_target_falls_back_to_a_compatible_output(rules) -> None:
+    # WAV is selected compatible and chosen; FLAC is not compatible.
+    jobs = plan_jobs(
+        [inp("/in/song.flac", MediaKind.AUDIO, info=audio_info("flac"))],
+        rules,
+        {"mp4"},
+        {"mp3", "wav"},
+        False,
+        Path("/out"),
+        compatible_video_codecs={"h264"},
+        compatible_audio_codecs={"aac", "mp3", "pcm"},
+        target_audio="flac",
+    )
+    assert jobs[0].output_name == "song.mp3"
+
+    # Ticking FLAC in the compatible list makes it an acceptable target.
+    jobs = plan_jobs(
+        [inp("/in/song.flac", MediaKind.AUDIO, info=audio_info("flac"))],
+        rules,
+        {"mp4"},
+        {"mp3", "wav", "flac"},
+        False,
+        Path("/out"),
+        compatible_video_codecs={"h264"},
+        compatible_audio_codecs={"aac", "mp3", "pcm"},
+        target_audio="flac",
+    )
+    assert jobs[0].output_name == "song.flac"
+    assert jobs[0].action is Action.CONVERT_AUDIO

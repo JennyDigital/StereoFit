@@ -321,6 +321,48 @@ class CompatibilityRules:
     def target_for(self, kind: MediaKind) -> str:
         return self.target_video if kind is MediaKind.VIDEO else self.target_audio
 
+    def output_formats_for(
+        self, kind: MediaKind, compatible: Optional[Iterable[str]] = None
+    ) -> Tuple[str, ...]:
+        """Output container choices for *kind*.
+
+        When *compatible* is given, the choices are exactly the container
+        formats currently ticked in the compatibility list (in catalog order).
+        Without it, the blacklist defaults (formats not blacklisted, plus the
+        default target) are returned.
+        """
+        if compatible is None:
+            chosen = set(self.default_compatible(kind))
+        else:
+            chosen = set(compatible)
+        return tuple(ext for ext in self.formats_for(kind) if ext in chosen)
+
+    def resolve_output_target(
+        self,
+        kind: MediaKind,
+        requested: Optional[str] = None,
+        compatible: Optional[Iterable[str]] = None,
+    ) -> str:
+        """Return *requested* when it is a selectable output format for *kind*.
+
+        With *compatible*, only formats ticked in that compatible set are
+        selectable; invalid or unticked values fall back to the default target
+        if ticked, otherwise the first ticked format.  Without *compatible*,
+        the blacklist default choices are used.
+        """
+        options = self.output_formats_for(kind, compatible)
+        if isinstance(requested, str):
+            ext = requested.strip().lower().lstrip(".")
+            if ext in options:
+                return ext
+        if compatible is not None:
+            default = self.target_for(kind)
+            if default in options:
+                return default
+            if options:
+                return options[0]
+        return self.target_for(kind)
+
     def required_codecs_for(self, kind: MediaKind) -> FrozenSet[str]:
         return frozenset(required_codecs(kind))
 
@@ -396,14 +438,19 @@ class CompatibilityRules:
         compatible_audio: Iterable[str],
         compatible_video_codecs: Iterable[str] = (),
         compatible_audio_codecs: Iterable[str] = (),
+        *,
+        target_video: Optional[str] = None,
+        target_audio: Optional[str] = None,
     ) -> int:
         """Return how many compatibility boxes the current ticks leave unticked.
 
         Locked output targets and required encodings always count as ticked,
         even if a caller passes incomplete preference sets.
         """
-        video_ticks = set(compatible_video) | {self.target_video}
-        audio_ticks = set(compatible_audio) | {self.target_audio}
+        video_target = self.resolve_output_target(MediaKind.VIDEO, target_video)
+        audio_target = self.resolve_output_target(MediaKind.AUDIO, target_audio)
+        video_ticks = set(compatible_video) | {video_target}
+        audio_ticks = set(compatible_audio) | {audio_target}
         video_codec_ticks = set(compatible_video_codecs) | set(
             required_codecs(MediaKind.VIDEO)
         )

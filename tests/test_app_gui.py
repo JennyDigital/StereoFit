@@ -32,7 +32,7 @@ pytestmark = pytest.mark.skipif(not HAS_DISPLAY, reason="a graphical display is 
 
 if HAS_DISPLAY:
     from stereofit.app import StereoFitApp, parse_drop_data
-    from stereofit.models import Action, JobStatus
+    from stereofit.models import Action, JobStatus, MediaKind, RunSummary
     from stereofit.ui import InputRow, OutputRow
 
 
@@ -863,6 +863,48 @@ def test_gui_failure_marks_row_and_continues(
     assert app.convert_button.cget("state") == "normal"
 
 
+def test_failure_messages_keep_the_full_error_visible(
+    app_factory, tmp_path: Path, monkeypatch
+) -> None:
+    messages: List[str] = []
+    monkeypatch.setattr(
+        "stereofit.app.messagebox.showwarning",
+        lambda title, message, **kwargs: messages.append(message),
+    )
+    app = app_factory(tools=fake_tools_available())
+    app._prefs.output_dir = tmp_path / "out"
+    app._refresh_plan()
+    folder = tmp_path / "in"
+    touch(folder / "clip.mkv")
+    app.add_paths([folder])
+    app.update()
+    wait_analyzed(app)
+    app.update()
+
+    error = "Assertion pkt failed at src/fftools/ffmpeg_dec.c:710"
+    job = app._jobs[0]
+    job.status = JobStatus.FAILED
+    job.message = error
+    row = app._output_rows[job.id]
+    row.set_status(JobStatus.FAILED, 0.0, error)
+
+    # The compact row keeps the end of the message (where the line number is).
+    assert len(row.sub_text) <= 48
+    assert "ffmpeg_dec.c:710" in row.sub_text
+
+    # The file details window shows the complete failure text.
+    app._input_rows[0].invoke_select()
+    app.update()
+    window = app._details_window
+    assert window is not None
+    assert error in window.detail_text
+
+    # The completion dialog does not shorten individual failure messages.
+    summary = RunSummary(total=1, failed=1, failures=[("clip.mkv", error)])
+    app._show_failures(summary)
+    assert messages and error in messages[0]
+
+
 def test_gui_cancel_stops_run_and_marks_pending_jobs(
     app_factory, tmp_path: Path, media_factory, ffmpeg_tools: FFmpegTools
 ) -> None:
@@ -1064,3 +1106,135 @@ def test_blacklist_chip_counts_current_unticked_boxes_including_unticking(
     app._compat_checks["flac"].toggle()
     app.update()
     assert app.blacklist_chip.cget("text") == "Blacklist loaded · 64 unticked"
+
+
+def test_output_format_menus_follow_compatible_formats_and_persist(
+    app_factory, tmp_path: Path
+) -> None:
+    settings_path = tmp_path / "settings.json"
+    app = app_factory(settings_path=settings_path, tools=fake_tools_available())
+    app._prefs.output_dir = tmp_path / "out"
+    app._refresh_plan()
+    app.update()
+
+    assert app.video_output_menu.cget("values") == ["MP4"]
+    assert app.audio_output_menu.cget("values") == ["MP3", "WAV"]
+    assert app.video_output_menu.cget("text") == "MP4"
+    assert app.audio_output_menu.cget("text") == "MP3"
+    assert app.video_format_menu is app.video_output_menu
+
+    folder = tmp_path / "in"
+    for name in ("clip.mkv", "song.flac", "voice.wav", "tune.mp3"):
+        touch(folder / name)
+    app.add_paths([folder])
+    app.update()
+    wait_analyzed(app)
+    app.update()
+    assert [(job.output_name, job.output_ext) for job in app._jobs] == [
+        ("clip.mp4", "mp4"),
+        ("song.mp3", "mp3"),
+        ("tune.mp3", "mp3"),
+        ("voice.wav", "wav"),
+    ]
+
+    # Ticking a container in the compatible list adds it to output formats.
+    app._compat_checks["mkv"].toggle()
+    app.update()
+    assert app.video_output_menu.cget("values") == ["MP4", "MKV"]
+    app.set_output_format(MediaKind.VIDEO, "MKV")
+    app.update()
+    assert app._prefs.target_video == "mkv"
+    assert app._jobs[0].output_name == "clip.mkv"
+    assert app.video_output_menu.cget("text") == "MKV"
+    app.set_output_format(MediaKind.VIDEO, "MP4")
+    app.update()
+    app._compat_checks["mkv"].toggle()
+    app.update()
+    assert app.video_output_menu.cget("values") == ["MP4"]
+    assert app.video_output_menu.cget("text") == "MP4"
+
+    app._on_compat_tab("Audio")
+    app.compat_tab.set("Audio")
+    app._compat_checks["flac"].toggle()
+    app.update()
+    assert app.audio_output_menu.cget("values") == ["MP3", "WAV", "FLAC"]
+    app.set_output_format(MediaKind.AUDIO, "FLAC")
+    app.update()
+    assert app._prefs.target_audio == "flac"
+    assert app._jobs[1].output_name == "song.flac"
+    assert app.audio_output_menu.cget("text") == "FLAC"
+    app.set_output_format(MediaKind.AUDIO, "WAV")
+    app.update()
+    app._compat_checks["flac"].toggle()
+    app.update()
+    assert app.audio_output_menu.cget("values") == ["MP3", "WAV"]
+
+    # Choose WAV for audio conversions; video stays on the default MP4.
+    app.set_output_format(MediaKind.AUDIO, "WAV")
+    app.update()
+    assert app._prefs.target_audio == "wav"
+    assert app.audio_output_menu.cget("text") == "WAV"
+    assert app._compat_tab == "audio"
+    assert app._jobs[0].output_name == "clip.mp4"
+    assert app._jobs[1].output_name == "song.wav"
+    assert app._jobs[2].output_name == "tune.mp3"
+    assert app._jobs[2].action is Action.COPY
+    assert app._jobs[3].output_name == "voice.wav"
+    assert app._jobs[3].action is Action.COPY
+    assert [row.format_text for row in app._output_rows.values()] == [
+        "MP4",
+        "WAV",
+        "MP3",
+        "WAV",
+    ]
+    assert app.convert_button.cget("text") == "Convert 2 · Copy 2"
+    saved = SettingsStore(settings_path).load()
+    assert saved["target_audio"] == "wav"
+    assert saved["target_video"] == "mp4"
+
+    app._on_compat_view("Containers")
+    app.compat_view.set("Containers")
+    app.update()
+    assert app.compat_target_label.cget("text") == "Output · WAV"
+    assert app._compat_vars["wav"].get() is True
+    assert app._compat_checks["wav"].cget("state") == "disabled"
+    assert app._compat_checks["mp3"].cget("state") == "normal"
+
+    # Formats not ticked in the compatible list are refused.
+    app._on_audio_output_format("FLAC")
+    app.update()
+    assert app._prefs.target_audio == "wav"
+    assert app.audio_output_menu.cget("text") == "WAV"
+    assert "compatible list" in app.status_label.cget("text").lower()
+
+    # The selection is restored in a fresh window.
+    app.destroy()
+    restored = app_factory(settings_path=settings_path, tools=fake_tools_available())
+    restored.update()
+    assert restored._prefs.target_audio == "wav"
+    assert restored.audio_output_menu.cget("text") == "WAV"
+    assert restored.audio_output_menu.cget("values") == ["MP3", "WAV"]
+
+
+def test_input_row_remove_cross_is_red_and_dims_while_busy(app_factory, tmp_path: Path) -> None:
+    app = app_factory(tools=fake_tools_available())
+    app._prefs.output_dir = tmp_path / "out"
+    app._refresh_plan()
+    touch(tmp_path / "in" / "clip.mkv")
+    app.add_paths([tmp_path / "in"])
+    app.update()
+    wait_analyzed(app)
+    app.update()
+
+    row = app._input_rows[0]
+    assert row.remove_color == "#F87171"
+    assert row.remove_enabled is True
+    fills = [
+        row.itemcget(item, "fill")
+        for item in row.find_all()
+        if row.type(item) == "text" and row.itemcget(item, "text") == "×"
+    ]
+    assert fills == ["#F87171"]
+    row.set_busy(True)
+    assert row.remove_color != "#F87171"
+    assert row.remove_enabled is False

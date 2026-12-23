@@ -27,9 +27,14 @@ PBS_RELEASE="20261215"
 PBS_URL="https://github.com/astral-sh/python-build-standalone/releases/download/${PBS_RELEASE}/cpython-${PYTHON_VERSION}%2B${PBS_RELEASE}-x86_64-unknown-linux-gnu-install_only.tar.gz"
 PBS_SHA256="ef9f5f57239a37e2b2cb0d8b46224e0d42726a6cf052eb66031674138bc35388"
 
-FFMPEG_VERSION="7.0.2"
-FFMPEG_URL="https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz"
-FFMPEG_SHA256="abda8d77ce8309141f83ab8edf0596834087c52467f6badf376a6a2a4c87cf67"
+# FFmpeg-Builds static Linux GPL build.  The autobuild tag is a monthly
+# snapshot that is retained for two years, so the URL and checksum stay stable.
+FFMPEG_VERSION="8.1.3"
+FFMPEG_BUILD="n8.1.3-1018-g945159fc5b"
+FFMPEG_RELEASE="autobuild-2026-11-30-12-45"
+FFMPEG_ARCHIVE_NAME="ffmpeg-${FFMPEG_BUILD}-linux64-gpl-8.1.tar.xz"
+FFMPEG_URL="https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/${FFMPEG_RELEASE}/${FFMPEG_ARCHIVE_NAME}"
+FFMPEG_SHA256="3bd3f0fbc19de29dc1ab395ca8539cd4f202d6a95be6a7ff7a8e2ddb966f92da"
 
 APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
 
@@ -61,7 +66,7 @@ Options:
 
 Environment overrides: BUILD_DIR, CACHE_DIR, OUTPUT, COMPRESSION, APPIMAGETOOL.
 Pinned Python: ${PYTHON_VERSION} (python-build-standalone ${PBS_RELEASE}).
-Pinned FFmpeg: ${FFMPEG_VERSION} static build.
+Pinned FFmpeg: ${FFMPEG_VERSION} static build (${FFMPEG_BUILD}).
 EOF
 }
 
@@ -141,7 +146,7 @@ fi
 
 APPDIR="$BUILD_DIR/StereoFit.AppDir"
 PYTHON_ARCHIVE="$CACHE_DIR/python-build-standalone-${PYTHON_VERSION}.tar.gz"
-FFMPEG_ARCHIVE="$CACHE_DIR/ffmpeg-${FFMPEG_VERSION}-amd64-static.tar.xz"
+FFMPEG_ARCHIVE="$CACHE_DIR/${FFMPEG_ARCHIVE_NAME}"
 APPDIR_TOOL="$BUILD_DIR/appimagetool.log"
 BUILD_DATE="$(date -u +%Y-%m-%d)"
 
@@ -248,10 +253,11 @@ rm -rf "$FFMPEG_STAGE"
 mkdir -p "$FFMPEG_STAGE"
 tar -xJf "$FFMPEG_ARCHIVE" -C "$FFMPEG_STAGE"
 FFMPEG_DIR="$(find "$FFMPEG_STAGE" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
-[[ -n "$FFMPEG_DIR" && -x "$FFMPEG_DIR/ffmpeg" && -x "$FFMPEG_DIR/ffprobe" ]] \
-    || die "FFmpeg archive did not contain ffmpeg and ffprobe"
-install -m 0755 "$FFMPEG_DIR/ffmpeg" "$APPDIR/usr/bin/ffmpeg"
-install -m 0755 "$FFMPEG_DIR/ffprobe" "$APPDIR/usr/bin/ffprobe"
+FFMPEG_BIN="$FFMPEG_DIR/bin"
+[[ -n "$FFMPEG_DIR" && -x "$FFMPEG_BIN/ffmpeg" && -x "$FFMPEG_BIN/ffprobe" ]] \
+    || die "FFmpeg archive did not contain bin/ffmpeg and bin/ffprobe"
+install -m 0755 "$FFMPEG_BIN/ffmpeg" "$APPDIR/usr/bin/ffmpeg"
+install -m 0755 "$FFMPEG_BIN/ffprobe" "$APPDIR/usr/bin/ffprobe"
 
 # Capture output before grepping: with `set -o pipefail`, `ffmpeg | grep -q`
 # can report failure when grep closes the pipe early and ffmpeg gets SIGPIPE.
@@ -337,6 +343,7 @@ render_template() {
         -e "s/@DATE@/${BUILD_DATE}/g" \
         -e "s/@PYTHON_VERSION@/${PYTHON_VERSION}/g" \
         -e "s/@FFMPEG_VERSION@/${FFMPEG_VERSION}/g" \
+        -e "s/@FFMPEG_BUILD@/${FFMPEG_BUILD}/g" \
         "$source" >"$destination"
 }
 
@@ -355,8 +362,14 @@ install -m 0644 "$ROOT_DIR/stereofit/assets/icon.png" \
 ln -sfn stereofit.png "$APPDIR/.DirIcon"
 
 install -m 0644 "$ROOT_DIR/LICENSE" "$DOC_DIR/LICENSE"
-install -m 0644 "$FFMPEG_DIR/GPLv3.txt" "$DOC_DIR/ffmpeg-GPLv3.txt"
-install -m 0644 "$FFMPEG_DIR/readme.txt" "$DOC_DIR/ffmpeg-readme.txt"
+[[ -f "$FFMPEG_DIR/LICENSE.txt" ]] \
+    || die "FFmpeg archive did not contain LICENSE.txt"
+install -m 0644 "$FFMPEG_DIR/LICENSE.txt" "$DOC_DIR/ffmpeg-GPLv3.txt"
+{
+    printf 'FFmpeg %s\n\n' "$FFMPEG_BUILD"
+    printf 'Static Linux x86_64 GPL build from FFmpeg-Builds:\n%s\n\n' "$FFMPEG_URL"
+    "$APPDIR/usr/bin/ffmpeg" -version
+} >"$DOC_DIR/ffmpeg-readme.txt"
 render_template "$ROOT_DIR/packaging/appimage/NOTICE.txt.in" "$DOC_DIR/NOTICE.txt"
 chmod 0644 "$DOC_DIR/NOTICE.txt"
 

@@ -18,6 +18,7 @@ from stereofit.ffmpeg_backend import (
     ConversionSetupError,
     FFmpegTools,
     VIDEO_FILTER,
+    _short_error,
     build_audio_command,
     build_video_command,
     copy_file,
@@ -136,6 +137,14 @@ def test_engine_requires_available_tools_and_handles_empty_batch() -> None:
     assert summary.converted == summary.copied == summary.failed == 0
     assert summary.cancelled is False
     assert summary.elapsed >= 0
+
+
+def test_short_error_keeps_the_end_of_long_ffmpeg_output(tmp_path: Path) -> None:
+    text = " ".join(["warning: decoder complained about this video"] * 20)
+    text += "\nAssertion pkt failed at src/fftools/ffmpeg_dec.c:710"
+    message = _short_error(text, tmp_path / "clip.part.mp4", tmp_path / "clip.mp4")
+    assert len(message) <= 320
+    assert message.endswith("Assertion pkt failed at src/fftools/ffmpeg_dec.c:710")
 
 
 def test_video_command_is_conservative_and_safe() -> None:
@@ -520,3 +529,51 @@ def test_engine_cancellation_terminates_ffmpeg_and_cleans_up(
     assert out.exists()
     assert visible_files(out) == []
     assert hidden_files(out) == []
+
+
+def test_wav_and_custom_container_commands_use_matching_profiles() -> None:
+    tools = FFmpegTools(ffmpeg="/opt/ffmpeg", ffprobe="/opt/ffprobe", version="test")
+    wav = build_audio_command(tools, Path("/in/clip.mkv"), Path("/out/clip.part.wav"))
+    assert "pcm_s16le" in wav and "libmp3lame" not in wav
+    assert "0:a:0?" in wav and "-vn" in wav
+    assert "-id3v2_version" not in wav
+    assert wav[-1] == "/out/clip.part.wav"
+
+    mkv = build_video_command(tools, Path("/in/clip.avi"), Path("/out/clip.part.mkv"))
+    assert "libx264" in mkv and "aac" in mkv
+    assert "-movflags" not in mkv
+    assert mkv[-1] == "/out/clip.part.mkv"
+
+    mp4 = build_video_command(tools, Path("/in/clip.avi"), Path("/out/clip.part.mp4"))
+    assert "-movflags" in mp4 and "+faststart" in mp4
+
+
+def test_engine_converts_audio_to_selected_wav_target(
+    tmp_path: Path, rules: CompatibilityRules, media_factory, ffmpeg_tools: FFmpegTools
+) -> None:
+    src = tmp_path / "in"
+    song = media_factory.audio(src / "song.flac", duration=0.5)
+    out = tmp_path / "out"
+    scanned = collect_inputs([song], rules, output_dir=out)
+    for item in scanned.inputs:
+        info = probe_media_file(ffmpeg_tools.ffprobe or "ffprobe", item.path)
+        item.info = info if info.readable else None
+        item.analyzed = True
+    jobs = plan_jobs(
+        scanned.inputs,
+        rules,
+        rules.default_video_compatible,
+        rules.default_audio_compatible,
+        False,
+        out,
+        compatible_video_codecs=rules.default_video_codecs_compatible,
+        compatible_audio_codecs=rules.default_audio_codecs_compatible,
+        target_audio="wav",
+    )
+    assert [job.output_name for job in jobs] == ["song.wav"]
+    summary = ConversionEngine(ffmpeg_tools).run(jobs)
+    assert summary.converted == 1 and summary.failed == 0
+    info = probe_json(ffmpeg_tools.ffprobe or "ffprobe", out / "song.wav")
+    assert info["format"]["format_name"] == "wav"
+    assert info["streams"][0]["codec_name"] == "pcm_s16le"
+    assert info["streams"][0]["channels"] == 2

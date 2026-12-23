@@ -57,6 +57,10 @@ class Preferences:
     compatible_audio_codecs: Set[str] = field(default_factory=set)
     audio_only: bool = False
     output_dir: Path = field(default_factory=default_output_dir)
+    # Selected output containers (extensions without a dot).  Empty means the
+    # blacklist's default target is used.
+    target_video: str = ""
+    target_audio: str = ""
 
 
 class SettingsStore:
@@ -98,6 +102,8 @@ def preferences_from_saved(
         compatible_audio_codecs=set(rules.default_audio_codecs_compatible),
         audio_only=False,
         output_dir=Path(fallback_output_dir) if fallback_output_dir else default_output_dir(),
+        target_video=rules.target_video,
+        target_audio=rules.target_audio,
     )
 
     if isinstance(saved.get("audio_only"), bool):
@@ -121,13 +127,13 @@ def preferences_from_saved(
                 ext
                 for ext in raw_video
                 if isinstance(ext, str) and ext in rules.video_formats
-            } | {rules.target_video}
+            }
         if isinstance(raw_audio, list):
             prefs.compatible_audio = {
                 ext
                 for ext in raw_audio
                 if isinstance(ext, str) and ext in rules.audio_formats
-            } | {rules.target_audio}
+            }
 
         raw_video_codecs = saved.get("compatible_video_codecs")
         raw_audio_codecs = saved.get("compatible_audio_codecs")
@@ -144,15 +150,56 @@ def preferences_from_saved(
                 if isinstance(codec_id, str) and codec_id in rules.audio_codecs
             } | set(rules.required_codecs_for(MediaKind.AUDIO))
 
+    # Output formats must be selected in the compatible container lists.  Restore
+    # a saved target only when it is ticked there; otherwise use the blacklist
+    # default (which is always kept ticked as the locked output format).
+    requested_video = saved.get("target_video")
+    requested_audio = saved.get("target_audio")
+    video_options = rules.output_formats_for(MediaKind.VIDEO, prefs.compatible_video)
+    audio_options = rules.output_formats_for(MediaKind.AUDIO, prefs.compatible_audio)
+    requested_video = (
+        requested_video.strip().lower().lstrip(".")
+        if isinstance(requested_video, str)
+        else None
+    )
+    requested_audio = (
+        requested_audio.strip().lower().lstrip(".")
+        if isinstance(requested_audio, str)
+        else None
+    )
+    prefs.target_video = (
+        requested_video if requested_video in video_options else rules.target_video
+    )
+    prefs.target_audio = (
+        requested_audio if requested_audio in audio_options else rules.target_audio
+    )
+    prefs.compatible_video.add(prefs.target_video)
+    prefs.compatible_audio.add(prefs.target_audio)
+
     return prefs
 
 
 def preferences_to_saved(prefs: Preferences, rules: CompatibilityRules) -> Dict[str, Any]:
+    # An empty target means "not chosen yet" -> keep the blacklist default.
+    target_video = (
+        rules.resolve_output_target(
+            MediaKind.VIDEO, prefs.target_video, prefs.compatible_video
+        )
+        if prefs.target_video
+        else rules.target_video
+    )
+    target_audio = (
+        rules.resolve_output_target(
+            MediaKind.AUDIO, prefs.target_audio, prefs.compatible_audio
+        )
+        if prefs.target_audio
+        else rules.target_audio
+    )
     return {
         "version": 1,
         "blacklist_fingerprint": rules.fingerprint,
-        "compatible_video": sorted(set(prefs.compatible_video) | {rules.target_video}),
-        "compatible_audio": sorted(set(prefs.compatible_audio) | {rules.target_audio}),
+        "compatible_video": sorted(set(prefs.compatible_video) | {target_video}),
+        "compatible_audio": sorted(set(prefs.compatible_audio) | {target_audio}),
         "compatible_video_codecs": sorted(
             set(prefs.compatible_video_codecs) | set(rules.required_codecs_for(MediaKind.VIDEO))
         ),
@@ -161,6 +208,8 @@ def preferences_to_saved(prefs: Preferences, rules: CompatibilityRules) -> Dict[
         ),
         "audio_only": bool(prefs.audio_only),
         "output_dir": str(prefs.output_dir),
+        "target_video": target_video,
+        "target_audio": target_audio,
     }
 
 

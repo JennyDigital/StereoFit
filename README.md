@@ -42,6 +42,12 @@ encodings have ticks.*
 - **Background analysis.** Added files immediately appear as `CHECK` rows while
   a small worker pool probes them in parallel. Convert is disabled until every
   file has been checked, so a conversion never starts from an incomplete plan.
+- **Selectable output formats.** Pick a video and audio output container from
+  the formats currently ticked in the compatible container lists. Tick extra
+  containers under **Compatibility** to make them available as outputs too
+  (with the default ticks: `MP4` for video and `MP3` or `WAV` for audio). The
+  defaults stay `MP4` and `MP3`; the choice is saved per user and updates every
+  planned output immediately. Unticked containers are never offered as output.
 - **Audio only checkbox** strips the video part. Video files become MP3 even
   when their container and encodings (for example MP4 with H.264 + AAC) are
   normally ticked; already-compatible audio inputs such as MP3 and WAV pass
@@ -144,7 +150,7 @@ AppImage:
 scripts/build_appimage.sh
 ```
 
-The script produces `dist/StereoFit-0.1.0-x86_64.AppImage` (about 96 MB). Run it
+The script produces `dist/StereoFit-0.1.0-x86_64.AppImage` (about 170 MB). Run it
 directly:
 
 ```bash
@@ -162,8 +168,9 @@ The AppImage bundles everything the app needs at runtime:
 - pinned `customtkinter`, `tkinterdnd2` (with only the x86_64 Linux TkDND
   binaries kept), `Pillow`, `darkdetect` and `packaging`;
 - StereoFit itself, its blacklist, icon and license notices;
-- static `ffmpeg` 7.0.2 and `ffprobe` binaries from John Van Sickle's builds,
-  placed first on `PATH` by `AppRun` so the app uses the bundled FFmpeg;
+- static `ffmpeg` 8.1.3 and `ffprobe` binaries from the FFmpeg-Builds project
+  (`n8.1.3-1018-g945159fc5b`), placed first on `PATH` by `AppRun` so the app
+  uses the bundled FFmpeg;
 - `AppRun`, a desktop entry, AppStream metadata and icons for desktop
   integration.
 
@@ -190,7 +197,8 @@ scripts/build_appimage.sh --help
 ```
 
 The AppImage still relies on a few things every desktop provides: a graphical
-X11 display (Wayland works through XWayland), glibc 2.17 or newer, and the
+X11 display (Wayland works through XWayland), glibc 2.28 or newer (required by
+the bundled FFmpeg build), and the
 standard X11 client libraries (`libX11`, `libXcursor`, `libXrender`,
 `libXfixes`) used by TkDND for drag and drop. Without those X11 libraries the
 app still opens and the Add files / Add folder buttons remain available; TkDND
@@ -208,28 +216,33 @@ including the GPLv3 notice and source information for the FFmpeg build.
 2. **Check the plan** — added files briefly show `CHECK` / `Checking` while
    FFprobe inspects their encodings in the background. Once every file is
    checked, each input row shows its action: `KEEP` (copied unchanged),
-   `CONVERT` (converted to MP4 or MP3, depending on whether it is video or
-   audio) or `AUDIO` (video track removed, saved as MP3). Converted rows include
+   `CONVERT` (converted to the selected video/audio output format, MP4/MP3 by
+   default) or `AUDIO` (video track removed, saved in the selected audio
+   format). Converted rows include
    a reason such as `MKV unticked`, `HEVC unticked`, `AC-3 unticked` or
    `over 1080p`. Single click a row to see its bitrate, encoding and, for
    containers, each stream inside it. The output pane on the right lists every
-   planned filename. Use the small `×` on a row to remove an input, or
-   **Clear** to empty the queue.
+   planned filename. Each input row has a small red `×` on the right to remove
+   that file if it was added by mistake; **Clear** empties the whole queue.
 3. **Adjust compatibility** — the **Compatibility** card has two selectors.
    The top one chooses **Video** or **Audio**; the second chooses **Containers**
    (extension-level formats such as MP4, MKV, FLAC) or **Encodings** (the
    codec families inside them, such as H.264, HEVC, AAC, AC-3 or FLAC). Tick
    everything your stereo can really play in both views. For example, simply
    ticking **AVI** is not enough for an AVI containing MPEG-4 Part 2 video and
-   MP3 audio: also tick **MPEG-4 / DivX** under Video → Encodings. Output
-   formats (`MP4`, `MP3`) and output-required encodings (`H.264 / AVC`,
-   `AAC`, `MP3`) are always ticked and locked; `PCM / WAV` starts ticked so WAV
+   MP3 audio: also tick **MPEG-4 / DivX** under Video → Encodings. The active
+   output format for each kind and output-required encodings (`H.264 / AVC`,
+   `AAC`, `MP3`) are always locked ticked; `PCM / WAV` starts ticked so WAV
    files pass through. **Reset ticks** returns all four lists to the blacklist
    defaults.
-4. **Choose the destination** — the **Output files** card shows the destination
-   under `SAVE TO`. Use **Change…** to pick another folder or drive (for
-   example a USB stick) and **Open** to open it in your file manager. The
-   folder is created when conversion starts if it does not exist.
+4. **Choose the destination and output formats** — the **Output files** card
+   shows the destination under `SAVE TO`. Use **Change…** to pick another
+   folder or drive (for example a USB stick) and **Open** to open it in your
+   file manager. The **OUTPUT FORMAT** selectors underneath let you choose any
+   video or audio container currently ticked in the compatible lists (with the
+   default ticks: MP4 for video; MP3 or WAV for audio). Defaults are still MP4
+   and MP3. Tick another compatible container, such as MKV or FLAC, and it
+   immediately joins the output selector.
 5. **Convert** — press the teal button (`Convert 2 · Copy 3`, for example).
    Watch per-file status, the footer line and the progress bar. **Cancel**
    stops the current FFmpeg process and deletes its incomplete file; completed
@@ -392,10 +405,12 @@ The blacklist is a small JSON file loaded at startup:
   codecs are added to the known lists automatically if omitted. An unknown
   codec id in any of these four lists is a validation error that names the
   offending entry and lists the known ids.
-- `target_video` and `target_audio` name the output containers. The defaults
-  are `mp4` and `mp3`; the encoded streams are always H.264/AAC video and MP3
-  audio, so leave the targets as `mp4` and `mp3` unless you know another
-  container accepts those streams. The interface labels follow these targets.
+- `target_video` and `target_audio` name the default output containers. The
+  defaults are `mp4` and `mp3`. In the app, the **OUTPUT FORMAT** selectors
+  offer exactly the container formats currently ticked in the compatible
+  lists for each kind, and the output re-plans as soon as the selection
+  changes. The defaults remain `mp4`/`mp3`; other containers use a matching
+  FFmpeg profile (for example WAV uses PCM audio, MKV uses H.264/AAC video).
 - An extension may not appear in both the video and audio container lists, and
   a target can never be blacklisted (it is silently removed from the list).
   Required output codecs (`h264`, `aac`, `mp3`) are likewise always removed
@@ -454,8 +469,8 @@ stores which containers and encodings were ticked and the last output folder.
   output folder itself (or a folder inside it) is skipped with a message.
   Explicitly adding a loose file that happens to live in the output folder is
   allowed and handled safely.
-- **Changing the output folder** after a run resets the plan and statuses. The
-  next run writes to the new location.
+- **Changing the output folder** (or output format) resets the plan and
+  statuses. The next run writes to the new location/container.
 
 ## Conversion profiles
 
@@ -486,7 +501,9 @@ archival quality. The profile lives in `stereofit/ffmpeg_backend.py`.
 
 The **Audio only** checkbox uses the audio profile for every video input and
 for audio inputs whose container or encoding is unticked; compatible audio
-inputs pass through unchanged.
+inputs pass through unchanged. When another compatible output format is
+selected, MP4/MP3 commands are replaced by the corresponding container profile
+(for example WAV writes 16-bit PCM stereo, and MKV keeps H.264/AAC).
 
 > **Container + encoding validation.** An extension only names a container.
 > Every added file is probed with FFprobe, and ticked containers are trusted

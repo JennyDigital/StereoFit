@@ -285,3 +285,55 @@ def test_to_dict_round_trip() -> None:
     clone = CompatibilityRules.from_dict(rules.to_dict())
     assert clone == rules
     assert clone.fingerprint == rules.fingerprint
+
+
+def test_output_formats_follow_the_selected_compatible_containers() -> None:
+    rules = CompatibilityRules.load()
+
+    assert rules.target_for(MediaKind.VIDEO) == "mp4"
+    assert rules.target_for(MediaKind.AUDIO) == "mp3"
+    # With no explicit selection, blacklist defaults give the existing targets
+    # plus the other formats ticked by default (WAV).
+    assert rules.output_formats_for(MediaKind.VIDEO) == ("mp4",)
+    assert rules.output_formats_for(MediaKind.AUDIO) == ("mp3", "wav")
+    assert rules.resolve_output_target(MediaKind.VIDEO, "mkv") == "mp4"
+    assert rules.resolve_output_target(MediaKind.AUDIO, "flac") == "mp3"
+    assert rules.resolve_output_target(MediaKind.AUDIO, ".WAV") == "wav"
+    assert rules.resolve_output_target(MediaKind.VIDEO, None) == "mp4"
+
+    # The options are whatever is ticked in the compatible drop-down lists,
+    # including formats that are blacklisted by default once the user ticks
+    # them as compatible.
+    assert rules.output_formats_for(
+        MediaKind.VIDEO, {"mp4", "mkv", "mov"}
+    ) == ("mp4", "mkv", "mov")
+    assert rules.output_formats_for(
+        MediaKind.AUDIO, {"mp3", "wav", "flac"}
+    ) == ("mp3", "wav", "flac")
+    assert rules.resolve_output_target(
+        MediaKind.VIDEO, "mkv", {"mp4", "mkv"}
+    ) == "mkv"
+    assert rules.resolve_output_target(
+        MediaKind.VIDEO, "avi", {"mp4", "mkv"}
+    ) == "mp4"
+    assert rules.resolve_output_target(
+        MediaKind.AUDIO, "flac", {"mp3", "wav", "flac"}
+    ) == "flac"
+    assert rules.resolve_output_target(
+        MediaKind.AUDIO, "ogg", {"mp3", "wav"}
+    ) == "mp3"
+    # If the default target itself is not ticked, fall back to a ticked one.
+    assert rules.resolve_output_target(MediaKind.VIDEO, None, {"mkv", "avi"}) == "mkv"
+
+    # A custom blacklist works the same way: selected containers, not the
+    # file's incompatible_* list, decide the available outputs.
+    custom = CompatibilityRules.from_dict(
+        base_blacklist(
+            video_formats=["mp4", "mkv", "mov"],
+            incompatible_video=["mov"],
+        )
+    )
+    assert custom.output_formats_for(MediaKind.VIDEO) == ("mp4", "mkv")
+    assert custom.output_formats_for(MediaKind.VIDEO, {"mp4", "mov"}) == ("mp4", "mov")
+    assert custom.resolve_output_target(MediaKind.VIDEO, "MKV") == "mkv"
+    assert custom.resolve_output_target(MediaKind.VIDEO, "mov") == "mp4"

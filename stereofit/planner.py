@@ -103,6 +103,9 @@ def compatibility_for(
     compatible_video_codecs: Iterable[str],
     compatible_audio_codecs: Iterable[str],
     audio_only: bool,
+    *,
+    target_video: Optional[str] = None,
+    target_audio: Optional[str] = None,
 ) -> Tuple[Optional[Action], Tuple[str, ...]]:
     """Return ``(action, reasons)`` for one input.
 
@@ -114,8 +117,14 @@ def compatibility_for(
         return None, ()
 
     ext = extension_of(item.path)
-    video_formats = set(compatible_video) | {rules.target_video}
-    audio_formats = set(compatible_audio) | {rules.target_audio}
+    video_target = rules.resolve_output_target(
+        MediaKind.VIDEO, target_video, compatible_video
+    )
+    audio_target = rules.resolve_output_target(
+        MediaKind.AUDIO, target_audio, compatible_audio
+    )
+    video_formats = set(compatible_video) | {video_target}
+    audio_formats = set(compatible_audio) | {audio_target}
     video_codec_ticks = set(compatible_video_codecs) | set(required_codecs(MediaKind.VIDEO))
     audio_codec_ticks = set(compatible_audio_codecs) | set(required_codecs(MediaKind.AUDIO))
 
@@ -164,6 +173,8 @@ def decide_action(
     audio_only: bool,
     *,
     analyzed: bool = True,
+    target_video: Optional[str] = None,
+    target_audio: Optional[str] = None,
 ) -> Action:
     """Convenience wrapper returning just the action for a single file."""
     probe = InputFile(Path(f"input.{ext.lower().lstrip('.')}"), kind, info=info, analyzed=analyzed)
@@ -175,6 +186,8 @@ def decide_action(
         compatible_video_codecs,
         compatible_audio_codecs,
         audio_only,
+        target_video=target_video,
+        target_audio=target_audio,
     )
     return action if action is not None else Action.ANALYZE
 
@@ -217,6 +230,8 @@ def plan_jobs(
     *,
     compatible_video_codecs: Optional[Iterable[str]] = None,
     compatible_audio_codecs: Optional[Iterable[str]] = None,
+    target_video: Optional[str] = None,
+    target_audio: Optional[str] = None,
 ) -> List[Job]:
     """Build the complete, collision-free output plan.
 
@@ -242,8 +257,14 @@ def plan_jobs(
         output_dir = output_dir.absolute()
 
     items = list(inputs)
-    video_format_ticks = set(compatible_video) | {rules.target_video}
-    audio_format_ticks = set(compatible_audio) | {rules.target_audio}
+    video_target = rules.resolve_output_target(
+        MediaKind.VIDEO, target_video, compatible_video
+    )
+    audio_target = rules.resolve_output_target(
+        MediaKind.AUDIO, target_audio, compatible_audio
+    )
+    video_format_ticks = set(compatible_video) | {video_target}
+    audio_format_ticks = set(compatible_audio) | {audio_target}
     video_codec_ticks = (
         set(rules.default_video_codecs_compatible)
         if compatible_video_codecs is None
@@ -296,6 +317,8 @@ def plan_jobs(
             video_codec_ticks,
             audio_codec_ticks,
             audio_only,
+            target_video=video_target,
+            target_audio=audio_target,
         )
         if action is None:  # pragma: no cover - needs_analysis handled above
             action = Action.ANALYZE
@@ -313,9 +336,9 @@ def plan_jobs(
         else:
             in_place = False
             if action is Action.CONVERT_VIDEO:
-                output_ext = rules.target_video
+                output_ext = video_target
             elif action is Action.CONVERT_AUDIO:
-                output_ext = rules.target_audio
+                output_ext = audio_target
             else:
                 output_ext = ext
             desired = f"{item.path.stem}.{output_ext}"

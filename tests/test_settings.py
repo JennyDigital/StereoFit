@@ -140,3 +140,48 @@ def test_config_dir_env_override_and_defaults(monkeypatch, tmp_path: Path) -> No
     out = default_output_dir()
     assert out.name == "StereoFit"
     assert out.is_absolute()
+
+
+def test_saved_output_formats_are_restored_only_when_selected_compatible(
+    rules: CompatibilityRules, tmp_path: Path
+) -> None:
+    store = SettingsStore(tmp_path / "settings.json")
+    prefs = Preferences(
+        compatible_video={"mp4"},
+        compatible_audio={"mp3", "wav"},
+        compatible_video_codecs={"h264"},
+        compatible_audio_codecs={"aac", "mp3", "pcm"},
+        target_video="mp4",
+        target_audio="wav",
+        output_dir=tmp_path / "Out",
+    )
+    save_preferences(store, prefs, rules)
+    raw = json.loads(store.path.read_text(encoding="utf-8"))
+    assert raw["target_video"] == "mp4"
+    assert raw["target_audio"] == "wav"
+
+    loaded = load_preferences(store, rules)
+    assert loaded.target_video == "mp4"
+    assert loaded.target_audio == "wav"
+    assert "wav" in loaded.compatible_audio
+
+    # A saved output format that is not ticked in the compatible container
+    # list is ignored and falls back to the default target.
+    saved = store.load()
+    saved["target_audio"] = "flac"
+    saved["target_video"] = "mkv"
+    fallback = preferences_from_saved(saved, rules)
+    assert fallback.target_audio == "mp3"
+    assert fallback.target_video == "mp4"
+
+    # Once the user ticks those formats as compatible, they can be restored.
+    saved["compatible_audio"].append("flac")
+    saved["compatible_video"].append("mkv")
+    selected = preferences_from_saved(saved, rules)
+    assert selected.target_audio == "flac"
+    assert selected.target_video == "mkv"
+
+    # Missing target keys keep the blacklist defaults.
+    defaults = preferences_from_saved({}, rules)
+    assert defaults.target_video == "mp4"
+    assert defaults.target_audio == "mp3"

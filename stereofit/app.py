@@ -59,6 +59,7 @@ from .theme import Fonts
 from .ui import (
     EmptyState,
     FileDetailsWindow,
+    FormatMenu,
     InputRow,
     OutputRow,
     Pill,
@@ -503,7 +504,7 @@ class StereoFitApp(_AppRoot):
         wrap = ctk.CTkFrame(card, fg_color="transparent")
         wrap.pack(fill="both", expand=True, padx=18, pady=(16, 10))
         wrap.grid_columnconfigure(0, weight=1)
-        wrap.grid_rowconfigure(2, weight=1)
+        wrap.grid_rowconfigure(3, weight=1)
 
         top = ctk.CTkFrame(wrap, fg_color="transparent")
         top.grid(row=0, column=0, sticky="ew")
@@ -547,8 +548,87 @@ class StereoFitApp(_AppRoot):
         )
         self.output_path_label.pack(anchor="w", pady=(1, 0))
 
+        format_box = ctk.CTkFrame(
+            wrap,
+            fg_color=theme.SURFACE_2,
+            corner_radius=10,
+            border_width=1,
+            border_color=theme.BORDER,
+        )
+        format_box.grid(row=2, column=0, sticky="ew", pady=(0, 10))
+        format_inner = ctk.CTkFrame(format_box, fg_color="transparent")
+        format_inner.pack(fill="x", padx=12, pady=(7, 8))
+        ctk.CTkLabel(
+            format_inner,
+            text="OUTPUT FORMAT",
+            font=self.fonts.section,
+            text_color=theme.ACCENT,
+            height=12,
+            anchor="w",
+        ).pack(anchor="w")
+        format_row = ctk.CTkFrame(format_inner, fg_color="transparent")
+        format_row.pack(fill="x", pady=(4, 0))
+        format_row.grid_columnconfigure(0, weight=1, uniform="format")
+        format_row.grid_columnconfigure(1, weight=1, uniform="format")
+
+        def make_format_menu(
+            parent,
+            kind: MediaKind,
+            label: str,
+            command,
+        ) -> FormatMenu:
+            column = ctk.CTkFrame(parent, fg_color="transparent")
+            if kind is MediaKind.VIDEO:
+                column.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+            else:
+                column.grid(row=0, column=1, sticky="ew", padx=(6, 0))
+            ctk.CTkLabel(
+                column,
+                text=label,
+                font=self.fonts.small_bold,
+                text_color=theme.MUTED,
+                height=14,
+                anchor="w",
+            ).pack(anchor="w")
+            values = [
+                fmt.upper() for fmt in self._compatible_formats(kind)
+            ]
+            menu = FormatMenu(
+                column,
+                values=values,
+                command=command,
+                current=self._target_for(kind).upper(),
+                font=self.fonts.small_bold,
+                dropdown_font=self.fonts.small,
+                width=96,
+                height=30,
+                corner_radius=8,
+                fg_color=theme.SURFACE_3,
+                hover_color=theme.BORDER_HOVER,
+                text_color=theme.TEXT,
+                text_color_disabled=theme.DIM,
+            )
+            menu.pack(fill="x", pady=(2, 0))
+            return menu
+
+        self.video_output_menu = make_format_menu(
+            format_row,
+            MediaKind.VIDEO,
+            "Video",
+            self._on_video_output_format,
+        )
+        self.audio_output_menu = make_format_menu(
+            format_row,
+            MediaKind.AUDIO,
+            "Audio",
+            self._on_audio_output_format,
+        )
+        # Convenient aliases for callers/tests that call them format selectors.
+        self.video_format_menu = self.video_output_menu
+        self.audio_format_menu = self.audio_output_menu
+
         body = ctk.CTkFrame(wrap, fg_color="transparent")
-        body.grid(row=2, column=0, sticky="nsew")
+        body.grid(row=3, column=0, sticky="nsew")
         body.grid_rowconfigure(0, weight=1)
         body.grid_columnconfigure(0, weight=1)
         self.output_body = body
@@ -688,14 +768,15 @@ class StereoFitApp(_AppRoot):
             font=self.fonts.body_bold,
         )
         self.audio_check.pack(anchor="w")
-        ctk.CTkLabel(
+        self.audio_only_hint = ctk.CTkLabel(
             audio_block,
-            text=f"Strip the video track and save audio as {self._rules.target_audio.upper()}",
+            text=f"Strip the video track and save audio as {self._target_for(MediaKind.AUDIO).upper()}",
             font=self.fonts.small,
             text_color=theme.MUTED,
             height=16,
             anchor="w",
-        ).pack(anchor="w", padx=(34, 0), pady=(2, 0))
+        )
+        self.audio_only_hint.pack(anchor="w", padx=(34, 0), pady=(2, 0))
 
         buttons = ctk.CTkFrame(top, fg_color="transparent")
         buttons.pack(side="right")
@@ -823,6 +904,33 @@ class StereoFitApp(_AppRoot):
             pass
 
     # ------------------------------------------------------------- planning
+    def _compatible_containers(self, kind: MediaKind) -> Set[str]:
+        return (
+            self._prefs.compatible_audio
+            if kind is MediaKind.AUDIO
+            else self._prefs.compatible_video
+        )
+
+    def _compatible_formats(self, kind: MediaKind) -> Tuple[str, ...]:
+        """Container formats currently ticked in the compatible list."""
+        return self._rules.output_formats_for(
+            kind, self._compatible_containers(kind)
+        )
+
+    def _target_for(self, kind: MediaKind) -> str:
+        """Selected output container for *kind* from the compatible ticks."""
+        if kind is MediaKind.AUDIO:
+            return self._rules.resolve_output_target(
+                MediaKind.AUDIO,
+                self._prefs.target_audio,
+                self._prefs.compatible_audio,
+            )
+        return self._rules.resolve_output_target(
+            MediaKind.VIDEO,
+            self._prefs.target_video,
+            self._prefs.compatible_video,
+        )
+
     def _refresh_plan(self, *, reset_status: bool = True) -> None:
         self._jobs = plan_jobs(
             self._inputs,
@@ -833,6 +941,8 @@ class StereoFitApp(_AppRoot):
             self._prefs.output_dir,
             compatible_video_codecs=self._prefs.compatible_video_codecs,
             compatible_audio_codecs=self._prefs.compatible_audio_codecs,
+            target_video=self._target_for(MediaKind.VIDEO),
+            target_audio=self._target_for(MediaKind.AUDIO),
         )
         self._job_by_id = {job.id: job for job in self._jobs}
         self._rebuild_rows()
@@ -1407,7 +1517,7 @@ class StereoFitApp(_AppRoot):
     def _current_locked_ids(self) -> Set[str]:
         kind = self._current_kind()
         if self._compat_view == "containers":
-            return {self._rules.target_for(kind)}
+            return {self._target_for(kind)}
         return set(self._rules.required_codecs_for(kind))
 
     def _compat_items(self) -> Tuple[List[Tuple[str, str]], Set[str], Set[str], str]:
@@ -1424,7 +1534,7 @@ class StereoFitApp(_AppRoot):
                 if kind is MediaKind.AUDIO
                 else self._prefs.compatible_video
             )
-            target = self._rules.target_for(kind)
+            target = self._target_for(kind)
             items = [(ext, ext.upper()) for ext in ids]
             return items, selected, {target}, f"Output · {target.upper()}"
 
@@ -1508,6 +1618,8 @@ class StereoFitApp(_AppRoot):
             self._prefs.compatible_audio,
             self._prefs.compatible_video_codecs,
             self._prefs.compatible_audio_codecs,
+            target_video=self._target_for(MediaKind.VIDEO),
+            target_audio=self._target_for(MediaKind.AUDIO),
         )
         return f"Blacklist loaded · {unticked} unticked"
 
@@ -1523,6 +1635,85 @@ class StereoFitApp(_AppRoot):
         self.compat_count_label.configure(text=f"{ticked} of {len(items)} ticked")
         self.compat_target_label.configure(text=right_label)
         self._update_blacklist_chip()
+
+    # ------------------------------------------------------ output format UI
+    def _sync_output_format_controls(self) -> None:
+        video_target = self._target_for(MediaKind.VIDEO)
+        audio_target = self._target_for(MediaKind.AUDIO)
+        try:
+            for menu, kind in (
+                (self.video_output_menu, MediaKind.VIDEO),
+                (self.audio_output_menu, MediaKind.AUDIO),
+            ):
+                values = [fmt.upper() for fmt in self._compatible_formats(kind)]
+                if list(menu.cget("values")) != values:
+                    menu.configure(values=values)
+                menu.set(self._target_for(kind).upper())
+            self.audio_only_hint.configure(
+                text=f"Strip the video track and save audio as {audio_target.upper()}"
+            )
+        except Exception:
+            pass
+
+    def _normalise_output_targets(self) -> None:
+        """Keep each selected target inside its ticked compatible formats."""
+        for kind, attr in (
+            (MediaKind.VIDEO, "target_video"),
+            (MediaKind.AUDIO, "target_audio"),
+        ):
+            compatible = self._compatible_containers(kind)
+            current = getattr(self._prefs, attr)
+            target = self._rules.resolve_output_target(kind, current, compatible)
+            setattr(self._prefs, attr, target)
+            compatible.add(target)
+
+    def _on_video_output_format(self, value: str) -> None:
+        self._set_output_target(MediaKind.VIDEO, value)
+
+    def _on_audio_output_format(self, value: str) -> None:
+        self._set_output_target(MediaKind.AUDIO, value)
+
+    def set_output_format(self, kind: MediaKind, value: str) -> None:
+        """Programmatic output format selection (same path as the menus)."""
+        self._set_output_target(kind, value)
+
+    def _set_output_target(self, kind: MediaKind, value: str) -> None:
+        if self._busy:
+            self._sync_output_format_controls()
+            return
+        ext = str(value).strip().lower().lstrip(".")
+        options = self._compatible_formats(kind)
+        if ext not in options:
+            self._sync_output_format_controls()
+            self._set_status(
+                f"{ext.upper() or 'That format'} is not selected in the compatible "
+                "list, so it cannot be used as an output format.",
+                theme.AMBER,
+            )
+            return
+        current = self._target_for(kind)
+        if ext == current:
+            self._sync_output_format_controls()
+            return
+        if kind is MediaKind.AUDIO:
+            self._prefs.target_audio = ext
+        else:
+            self._prefs.target_video = ext
+        compatible = (
+            self._prefs.compatible_audio
+            if kind is MediaKind.AUDIO
+            else self._prefs.compatible_video
+        )
+        # The output target is always locked ticked in the container list.
+        compatible.add(ext)
+        self._sync_output_format_controls()
+        self._rebuild_compat_list()
+        self._refresh_plan(reset_status=True)
+        if self._save_prefs():
+            label = "video" if kind is MediaKind.VIDEO else "audio"
+            self._set_status(
+                f"Output format for {label} set to {ext.upper()}.", theme.TEXT_SOFT
+            )
 
     def _on_compat_tab(self, value: str) -> None:
         if self._busy:
@@ -1542,7 +1733,7 @@ class StereoFitApp(_AppRoot):
             return
         kind = self._current_kind()
         formats = self._rules.formats_for(kind)
-        target = self._rules.target_for(kind)
+        target = self._target_for(kind)
         if ext == target or ext not in formats:
             return
         variable = self._compat_vars.get(ext)
@@ -1557,6 +1748,7 @@ class StereoFitApp(_AppRoot):
         else:
             compatible.discard(ext)
         compatible.add(target)
+        self._sync_output_format_controls()
         self._update_compat_labels()
         self._refresh_plan(reset_status=True)
         self._save_prefs()
@@ -1595,6 +1787,8 @@ class StereoFitApp(_AppRoot):
         self._prefs.compatible_audio = set(self._rules.default_audio_compatible)
         self._prefs.compatible_video_codecs = set(self._rules.default_video_codecs_compatible)
         self._prefs.compatible_audio_codecs = set(self._rules.default_audio_codecs_compatible)
+        self._normalise_output_targets()
+        self._sync_output_format_controls()
         self._rebuild_compat_list()
         self._refresh_plan(reset_status=True)
         if self._save_prefs():
@@ -1614,7 +1808,7 @@ class StereoFitApp(_AppRoot):
             if self._prefs.audio_only:
                 self._set_status(
                     "Audio only is on — video files are stripped to "
-                    f"{self._rules.target_audio.upper()}; ticked audio containers and "
+                    f"{self._target_for(MediaKind.AUDIO).upper()}; ticked audio containers and "
                     "encodings are copied.",
                     theme.TEXT_SOFT,
                 )
@@ -1640,6 +1834,8 @@ class StereoFitApp(_AppRoot):
         self.compat_tab.configure(state=state)
         self.compat_view.configure(state=state)
         self.audio_check.configure(state=state)
+        self.video_output_menu.configure(state=state)
+        self.audio_output_menu.configure(state=state)
         locked = self._current_locked_ids()
         for item_id, checkbox in self._compat_checks.items():
             checkbox.configure(state="disabled" if (busy or item_id in locked) else "normal")
@@ -1869,7 +2065,7 @@ class StereoFitApp(_AppRoot):
             "",
         ]
         for name, error in summary.failures[:3]:
-            lines.append(f"• {name}: {ellipsize_end(error, 180)}")
+            lines.append(f"• {name}: {error}")
         remaining = len(summary.failures) - 3
         if remaining > 0:
             lines.append(f"…and {remaining} more.")
