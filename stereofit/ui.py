@@ -1332,7 +1332,7 @@ HELP_TOPICS: Tuple[Tuple[str, Tuple[Tuple[str, Tuple[str, ...]], ...]], ...] = (
                 (
                     "Each row shows the container badge, file name, origin folder, "
                     "planned action (KEEP, CONVERT, AUDIO or CHECK) and a short reason "
-                    "such as HEVC unticked or over 1080p.",
+                    "such as HEVC unticked or over 1920x1080.",
                     "Click a row to open File details with its container, overall "
                     "bitrate, duration, size and every video, audio, subtitle, data or "
                     "attachment track.",

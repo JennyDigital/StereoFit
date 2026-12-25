@@ -23,10 +23,10 @@ welcome.
 ## Running the tests
 
 - Core tests cover blacklist loading, encoding-family mapping, FFprobe media
-  inspection, scanning, codec/limit-aware planning, settings and FFmpeg
-  integration. The integration tests create tiny real media files with FFmpeg,
-  so install FFmpeg to exercise them; they are skipped automatically when it is
-  missing.
+  inspection, file detail formatting, scanning, codec/limit-aware planning,
+  settings and FFmpeg integration. The integration tests create tiny real media
+  files with FFmpeg, so install FFmpeg to exercise them; they are skipped
+  automatically when it is missing.
 - GUI tests are in `tests/test_app_gui.py`. They need a graphical display and
   open real (small) application windows. On a headless Linux machine use:
 
@@ -61,6 +61,10 @@ welcome.
 - Follow the existing style (type hints, `from __future__ import annotations`,
   small functions, docstrings on public helpers). We target Python 3.9, so
   avoid syntax newer than 3.9 in runtime code.
+- Keep [README.md](README.md) and the screenshots in `docs/screenshots/` in sync
+  with interface changes. Refresh any affected image at the default 1440x900
+  window size (and dialogs at their default sizes) so captions and controls
+  match the current UI.
 
 ## Changing the blacklist or conversion profile
 
@@ -77,10 +81,10 @@ welcome.
 - Pass-through safety limits (resolution, frame rate, 8-bit 4:2:0, channels,
   sample rate) live at the top of `stereofit/planner.py` and must stay in sync
   with the conversion profile.
-- Conversion settings (H.264/AAC and MP3 options) are constants and command
-  builders in `stereofit/ffmpeg_backend.py`. Keep outputs conservative for
-  older head units, and add an integration test if you change stream
-  parameters.
+- Conversion profiles are constants and command builders in
+  `stereofit/ffmpeg_backend.py`. Each selectable output container maps to an
+  encoder profile there; keep outputs conservative for older head units, and add
+  an integration test if you change stream parameters.
 - Regenerate `stereofit/assets/icon.png` and `icon.ico` with
   `python scripts/make_icon.py` after editing the icon script.
 

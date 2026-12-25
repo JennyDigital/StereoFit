@@ -17,8 +17,11 @@
     <ul>
       <li>Container formats and the audio/video encodings inside them are inspected with FFprobe and ticked separately.</li>
       <li>Files pass only when their container, primary encodings and size/frame-rate/audio limits are all compatible; otherwise they are converted.</li>
-      <li>The compatibility blacklist is loaded at startup and container and encoding ticks can be changed and saved.</li>
-      <li>An Audio only checkbox strips the video track and saves MP3 audio.</li>
+      <li>Single-click any file to inspect its container, bitrate, duration and every video, audio, subtitle or attachment stream.</li>
+      <li>Choose the output container for video and audio from the currently compatible formats (MP4 and MP3 by default), with matching FFmpeg conversion profiles.</li>
+      <li>The compatibility blacklist is loaded at startup; container and encoding ticks, output formats, Audio only and the output folder are saved per user.</li>
+      <li>An Audio only checkbox strips the video track and saves audio in the selected audio format (MP3 by default).</li>
+      <li>The File menu saves or loads blacklist JSON files; the Info menu opens categorized Help and an About window with build details and the MIT license.</li>
       <li>Conversion runs locally with FFmpeg, using safe temporary files and collision-free names.</li>
     </ul>
   </description>

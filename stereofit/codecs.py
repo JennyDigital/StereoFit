@@ -92,9 +92,10 @@ AUDIO_CODEC_SPECS: Tuple[CodecSpec, ...] = (
     CodecSpec("mp2", "MP2", "MP2", ("mp2",)),
 )
 
-# Output profiles in ffmpeg_backend.py encode H.264 + AAC inside MP4 and MP3
-# for audio-only / audio outputs.  These encoding ticks are therefore locked
-# on in the interface and always count as compatible.
+# Output profiles in ffmpeg_backend.py encode the matching streams for each
+# output container (H.264 + AAC by default for video, MP3 by default for
+# audio).  These encoding ticks are therefore locked on in the interface and
+# always count as compatible.
 REQUIRED_VIDEO_CODECS: Tuple[str, ...] = ("h264",)
 REQUIRED_AUDIO_CODECS: Tuple[str, ...] = ("aac", "mp3")
 
