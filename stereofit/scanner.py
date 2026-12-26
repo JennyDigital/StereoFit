@@ -100,9 +100,9 @@ def collect_inputs(
 ) -> ScanResult:
     """Expand dropped paths into supported media files.
 
-    Folders are scanned recursively (without following directory symlinks).
-    When *output_dir* is given it is pruned from folder scans so previous
-    outputs are never re-imported as inputs.
+    Folders are scanned recursively, following directory symlinks once and
+    guarding against cycles.  When *output_dir* is given it is pruned from
+    folder scans so previous outputs are never re-imported as inputs.
     """
     result = ScanResult()
     seen: Set[str] = set()
@@ -184,8 +184,18 @@ def _collect_folder(
         )
         return
 
-    excluded_name = excluded.name.casefold() if excluded is not None else None
-    excluded_str = os.path.normcase(str(excluded)) if excluded is not None else None
+    def _real_key(path: str) -> str:
+        try:
+            real = os.path.realpath(path)
+        except OSError:
+            real = path
+        return os.path.normcase(real)
+
+    excluded_key = _real_key(str(excluded)) if excluded is not None else None
+    # Track every directory by its resolved identity.  Symlinked subfolders are
+    # followed, but a link back to an already visited folder is not entered
+    # again, so cycles (or several links to the same folder) terminate.
+    visited_dirs: Set[str] = {_real_key(str(resolved_folder))}
 
     def on_walk_error(exc: OSError) -> None:
         bad = exc.filename or str(folder)
@@ -194,22 +204,19 @@ def _collect_folder(
     found_any = False
     messages_before = len(result.messages)
     for dirpath, dirnames, filenames in os.walk(
-        str(resolved_folder), topdown=True, onerror=on_walk_error, followlinks=False
+        str(resolved_folder), topdown=True, onerror=on_walk_error, followlinks=True
     ):
         kept_dirs = []
         for name in sorted(dirnames, key=str.casefold):
             if _is_ignored_dir(name):
                 continue
             candidate = os.path.join(dirpath, name)
-            if excluded is not None and name.casefold() == excluded_name:
-                try:
-                    same = os.path.normcase(os.path.realpath(candidate)) == excluded_str
-                except OSError:
-                    same = False
-                if not same:
-                    same = os.path.normcase(candidate) == excluded_str
-                if same:
-                    continue
+            real_key = _real_key(candidate)
+            if excluded_key is not None and real_key == excluded_key:
+                continue
+            if real_key in visited_dirs:
+                continue
+            visited_dirs.add(real_key)
             kept_dirs.append(name)
         dirnames[:] = kept_dirs
 

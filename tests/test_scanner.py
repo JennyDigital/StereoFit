@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
+
+import pytest
 
 from stereofit.compatibility import CompatibilityRules
 from stereofit.models import MediaKind
@@ -170,8 +173,60 @@ def test_nested_folder_with_same_name_as_output_dir_is_kept(
     root = tmp_path / "Library" / "Converted"
     root.mkdir(parents=True)
     clip = touch(root / "clip.mkv")
+    nested = touch(root / "Converted" / "nested.mkv")
     out = tmp_path / "Out" / "Converted"
 
     result = collect_inputs([root], rules, output_dir=out)
 
+    assert {item.path for item in result.inputs} == {clip.resolve(), nested.resolve()}
+
+
+def test_folder_with_only_nested_media_is_scanned(
+    tmp_path: Path, rules: CompatibilityRules
+) -> None:
+    root = tmp_path / "Library"
+    clip = touch(root / "Season 1" / "Disc 1" / "episode.mkv")
+
+    result = collect_inputs([root], rules)
+
     assert [item.path for item in result.inputs] == [clip.resolve()]
+    assert result.inputs[0].origin == "Library/Season 1/Disc 1"
+    assert result.messages == []
+
+
+def test_symlinked_subfolders_are_scanned_without_cycles(
+    tmp_path: Path, rules: CompatibilityRules
+) -> None:
+    root = tmp_path / "Library"
+    target = tmp_path / "External" / "Album"
+    clip = touch(target / "track.flac")
+    root.mkdir()
+    try:
+        os.symlink(target, root / "Linked", target_is_directory=True)
+        # A link back to the root must not cause an endless walk.
+        os.symlink(root, target / "Back", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available on this platform")
+
+    result = collect_inputs([root], rules)
+
+    assert [item.path for item in result.inputs] == [clip.resolve()]
+    assert result.messages == []
+
+
+def test_symlink_to_output_folder_is_pruned(
+    tmp_path: Path, rules: CompatibilityRules
+) -> None:
+    root = tmp_path / "Library"
+    out = tmp_path / "Out"
+    root.mkdir()
+    touch(root / "keep.mkv")
+    touch(out / "old.mp4")
+    try:
+        os.symlink(out, root / "Recent", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available on this platform")
+
+    result = collect_inputs([root], rules, output_dir=out)
+
+    assert [item.path.name for item in result.inputs] == ["keep.mkv"]
