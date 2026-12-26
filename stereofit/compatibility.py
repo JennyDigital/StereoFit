@@ -471,6 +471,57 @@ class CompatibilityRules:
             f"{self.blacklisted_count()} tick boxes start unticked."
         )
 
+    def with_compatible(
+        self,
+        *,
+        compatible_video: Iterable[str],
+        compatible_audio: Iterable[str],
+        compatible_video_codecs: Iterable[str] = (),
+        compatible_audio_codecs: Iterable[str] = (),
+        target_video: Optional[str] = None,
+        target_audio: Optional[str] = None,
+    ) -> "CompatibilityRules":
+        """Return rules whose blacklist defaults match the given ticks.
+
+        Saving these rules produces a blacklist JSON that restores the current
+        compatibility ticks and output targets when loaded again.
+        """
+        video_target = self.resolve_output_target(
+            MediaKind.VIDEO,
+            target_video if target_video is not None else self.target_video,
+            compatible_video,
+        )
+        audio_target = self.resolve_output_target(
+            MediaKind.AUDIO,
+            target_audio if target_audio is not None else self.target_audio,
+            compatible_audio,
+        )
+        video_ticks = set(compatible_video) | {video_target}
+        audio_ticks = set(compatible_audio) | {audio_target}
+        video_codec_ticks = set(compatible_video_codecs) | set(
+            required_codecs(MediaKind.VIDEO)
+        )
+        audio_codec_ticks = set(compatible_audio_codecs) | set(
+            required_codecs(MediaKind.AUDIO)
+        )
+        return CompatibilityRules(
+            video_formats=self.video_formats,
+            incompatible_video=frozenset(set(self.video_formats) - video_ticks),
+            audio_formats=self.audio_formats,
+            incompatible_audio=frozenset(set(self.audio_formats) - audio_ticks),
+            target_video=video_target,
+            target_audio=audio_target,
+            video_codecs=self.video_codecs,
+            incompatible_video_codecs=frozenset(
+                set(self.video_codecs) - video_codec_ticks
+            ),
+            audio_codecs=self.audio_codecs,
+            incompatible_audio_codecs=frozenset(
+                set(self.audio_codecs) - audio_codec_ticks
+            ),
+            source=self.source,
+        )
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "schema": 1,

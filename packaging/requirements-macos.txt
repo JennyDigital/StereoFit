@@ -1,0 +1,8 @@
+# Pinned runtime dependencies bundled inside the StereoFit macOS app.
+# These versions are tested together with the standalone Python runtime and
+# Tcl/Tk 9 selected by scripts/build_macos.sh.
+customtkinter==6.0.0
+darkdetect==0.8.0
+packaging==26.3
+tkinterdnd2==0.7.0
+Pillow==11.3.0

@@ -183,6 +183,33 @@ def test_kind_and_codec_queries() -> None:
     assert rules.codec_specs(MediaKind.AUDIO)[0].label == "AAC"
 
 
+def test_with_compatible_exports_ticks_and_targets_as_blacklist() -> None:
+    rules = CompatibilityRules.from_dict(base_blacklist())
+    exported = rules.with_compatible(
+        compatible_video={"mp4", "avi"},
+        compatible_audio={"mp3", "flac"},
+        compatible_video_codecs={"h264", "hevc"},
+        compatible_audio_codecs={"aac", "mp3", "flac"},
+        target_video="mp4",
+        target_audio="flac",
+    )
+    payload = exported.to_dict()
+    assert payload["target_video"] == "mp4"
+    assert payload["target_audio"] == "flac"
+    assert payload["incompatible_video"] == ["mkv"]
+    assert payload["incompatible_audio"] == []
+    assert payload["incompatible_video_codecs"] == []
+    assert payload["incompatible_audio_codecs"] == ["pcm"]
+
+    reloaded = CompatibilityRules.from_dict(payload)
+    assert reloaded.default_video_compatible == {"mp4", "avi"}
+    assert reloaded.default_audio_compatible == {"mp3", "flac"}
+    assert reloaded.default_video_codecs_compatible == {"h264", "hevc"}
+    assert reloaded.default_audio_codecs_compatible == {"aac", "mp3", "flac"}
+    assert reloaded.target_video == "mp4"
+    assert reloaded.target_audio == "flac"
+
+
 def test_fingerprint_changes_with_format_or_codec_rules() -> None:
     a = CompatibilityRules.from_dict(base_blacklist())
     b = CompatibilityRules.from_dict(base_blacklist())

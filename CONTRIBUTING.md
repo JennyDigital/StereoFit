@@ -88,7 +88,7 @@ welcome.
 - Regenerate `stereofit/assets/icon.png` and `icon.ico` with
   `python scripts/make_icon.py` after editing the icon script.
 
-## Building and testing the AppImage
+## Building and testing the installers
 
 The Linux x86_64 AppImage is built by `scripts/build_appimage.sh`; see the
 [README](README.md#appimage-linux-x86_64) for prerequisites and options. The
@@ -97,22 +97,39 @@ Python runtime and static FFmpeg build into `build/appimage-cache`, installs the
 packages pinned in `packaging/requirements-appimage.txt`, stages the AppDir in
 `build/appimage`, and writes `dist/StereoFit-<version>-x86_64.AppImage`.
 
+The macOS Apple Silicon app and DMG are built by `scripts/build_macos.sh`; see
+the [README](README.md#macos-app-apple-silicon) for prerequisites and options.
+It runs on an arm64 Mac with no host Python, Tk or FFmpeg required: it caches a
+pinned standalone Python runtime and static arm64 FFmpeg builds in
+`build/macos-cache`, installs `packaging/requirements-macos.txt` and StereoFit
+into `StereoFit.app/Contents/Resources/python`, stages the bundle in
+`build/macos`, ad-hoc signs it by default, and writes
+`dist/StereoFit-<version>-arm64.dmg` with an Applications symlink for drag-to-
+install.
+
 When changing packaging:
 
 - Keep the Python, FFmpeg and dependency versions pinned, and update the
-  matching SHA-256 checksums in `scripts/build_appimage.sh` together with
-  `packaging/appimage/NOTICE.txt.in`.
-- `packaging/appimage/AppRun` is POSIX `sh` and must keep working when the
-  AppImage is mounted at an arbitrary path or extracted into a directory with
-  spaces. It puts `usr/bin` (bundled FFmpeg) first on `PATH`, unsets host Python
-  variables, and points Tcl/Tk at the bundled script libraries.
-- Run the script and test the resulting file, both directly and with
-  `--appimage-extract-and-run`, on a machine without Python/FFmpeg if you can.
-  Check that the footer chip reports the bundled FFmpeg version and that a
-  small conversion plus Audio only mode produce valid outputs.
-- Packaging templates live in `packaging/appimage/`; the AppStream component id
-  `io.github.JennyDigital.StereoFit` must stay in sync with the generated
-  desktop file name.
+  matching SHA-256 checksums in `scripts/build_appimage.sh` and
+  `scripts/build_macos.sh` together with the matching `NOTICE.txt.in` template.
+- `packaging/appimage/AppRun` and `packaging/macos/StereoFit` are POSIX `sh`
+  and must keep working when the app lives at a path with spaces. Both put the
+  bundled FFmpeg directory first on `PATH`, unset host Python variables, and
+  point Tcl/Tk at the bundled script libraries. The macOS launcher lives at
+  `Contents/MacOS/StereoFit` and resolves `Contents/Resources` relative to
+  itself.
+- Run `scripts/build_macos.sh` and test the mounted DMG on an arm64 Mac: drag
+  the app to Applications (or a temporary folder), launch it, check that the
+  footer chip reports the bundled FFmpeg version, and try a small conversion
+  plus Audio only mode. Also check that drag and drop loads TkDND; only the
+  `osx-arm64-tcl9` TkDND directory is bundled.
+- Packaging templates live in `packaging/appimage/` and `packaging/macos/`; the
+  bundle identifier `io.github.JennyDigital.StereoFit` and the AppStream
+  component id must stay in sync with the generated desktop file name and
+  `Info.plist`.
+- `scripts/build_macos.sh --sign "Developer ID Application: ..."` signs with a
+  real certificate; the default ad-hoc signature is intended for local use and
+  open-source source builds.
 
 ## Reporting bugs
 

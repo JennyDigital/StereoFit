@@ -1336,6 +1336,113 @@ def test_file_menu_saves_and_loads_blacklists(
     )
 
 
+def test_saving_and_loading_blacklist_restores_ticks_and_targets(
+    app_factory, tmp_path: Path, monkeypatch
+) -> None:
+    settings_path = tmp_path / "settings.json"
+    app = app_factory(settings_path=settings_path, tools=fake_tools_available())
+    out = tmp_path / "out"
+    app._prefs.output_dir = out
+    app._refresh_plan()
+    app.update()
+
+    # Customise ticks across all four lists and select a non-default audio
+    # output format.
+    app._compat_checks["mkv"].toggle()
+    app._on_compat_view("Encodings")
+    app.compat_view.set("Encodings")
+    app.update()
+    app._compat_codec_checks["hevc"].toggle()
+    app._on_compat_tab("Audio")
+    app.compat_tab.set("Audio")
+    app.update()
+    app._compat_codec_checks["flac"].toggle()
+    app._compat_codec_checks["pcm"].toggle()
+    app._on_compat_view("Containers")
+    app.compat_view.set("Containers")
+    app.update()
+    app._compat_checks["flac"].toggle()
+    app._compat_checks["wav"].toggle()
+    app.set_output_format(MediaKind.AUDIO, "flac")
+    app.update()
+    assert app._prefs.compatible_video == {"mp4", "mkv"}
+    assert app._prefs.compatible_audio == {"mp3", "flac"}
+    assert app._prefs.compatible_video_codecs == {"h264", "hevc"}
+    assert app._prefs.compatible_audio_codecs == {"aac", "mp3", "flac"}
+    assert app._prefs.target_audio == "flac"
+
+    saved_path = tmp_path / "profile.json"
+    monkeypatch.setattr(
+        "stereofit.app.filedialog.asksaveasfilename",
+        lambda **kwargs: str(saved_path),
+    )
+    app._file_menu.invoke(1)
+    app.update()
+    saved_data = json.loads(saved_path.read_text(encoding="utf-8"))
+    assert saved_data["target_video"] == "mp4"
+    assert saved_data["target_audio"] == "flac"
+    assert "mkv" not in saved_data["incompatible_video"]
+    assert "avi" in saved_data["incompatible_video"]
+    assert "wav" in saved_data["incompatible_audio"]
+    assert "flac" not in saved_data["incompatible_audio"]
+    assert "hevc" not in saved_data["incompatible_video_codecs"]
+    assert "flac" not in saved_data["incompatible_audio_codecs"]
+    assert "pcm" in saved_data["incompatible_audio_codecs"]
+    assert SettingsStore(settings_path).load()["blacklist_fingerprint"] == (
+        app._rules.fingerprint
+    )
+
+    # Change the live ticks and target again, keeping the same active rules
+    # fingerprint, then load the saved profile.  The saved ticks and target
+    # must win even though the rules fingerprint matches.
+    app._compat_checks["wav"].toggle()
+    app.set_output_format(MediaKind.AUDIO, "wav")
+    app.update()
+    app._compat_checks["flac"].toggle()
+    app._on_compat_tab("Video")
+    app.compat_tab.set("Video")
+    app.update()
+    app._compat_checks["mkv"].toggle()
+    app.update()
+    assert app._prefs.compatible_video == {"mp4"}
+    assert app._prefs.compatible_audio == {"mp3", "wav"}
+    assert app._prefs.target_audio == "wav"
+    assert app._rules.fingerprint == CompatibilityRules.load(saved_path).fingerprint
+
+    assert app.load_blacklist_file(saved_path) is True
+    app.update()
+    assert app._prefs.compatible_video == {"mp4", "mkv"}
+    assert app._prefs.compatible_audio == {"mp3", "flac"}
+    assert app._prefs.compatible_video_codecs == {"h264", "hevc"}
+    assert app._prefs.compatible_audio_codecs == {"aac", "mp3", "flac"}
+    assert app._prefs.target_video == "mp4"
+    assert app._prefs.target_audio == "flac"
+    assert app._prefs.output_dir == out
+    assert app._compat_tab == "video"
+    assert app._compat_vars["mkv"].get() is True
+    assert app._compat_vars["avi"].get() is False
+    assert app.audio_output_menu.cget("text") == "FLAC"
+    loaded_prefs = SettingsStore(settings_path).load()
+    assert loaded_prefs["blacklist_fingerprint"] == app._rules.fingerprint
+    assert "mkv" in loaded_prefs["compatible_video"]
+    assert loaded_prefs["target_audio"] == "flac"
+
+    # A fresh app loading the profile gets the same ticks without relying on
+    # this session's settings or previous rules.
+    fresh = app_factory(
+        settings_path=tmp_path / "fresh-settings.json",
+        tools=fake_tools_available(),
+    )
+    fresh.update()
+    assert fresh.load_blacklist_file(saved_path) is True
+    fresh.update()
+    assert fresh._prefs.compatible_video == {"mp4", "mkv"}
+    assert fresh._prefs.compatible_audio == {"mp3", "flac"}
+    assert fresh._prefs.compatible_video_codecs == {"h264", "hevc"}
+    assert fresh._prefs.compatible_audio_codecs == {"aac", "mp3", "flac"}
+    assert fresh._prefs.target_audio == "flac"
+
+
 def test_info_menu_about_and_categorized_help(
     app_factory,
 ) -> None:

@@ -6,6 +6,7 @@ name: CI (manual)
 # same checks locally:
 #   xvfb-run -a python -m pytest -q
 #   scripts/build_appimage.sh --clean
+#   scripts/build_macos.sh --clean   (on an Apple Silicon Mac)
 #
 # If the repository becomes public (standard runners are free for public repos),
 # add `push:` / `pull_request:` triggers under `on:` again.
@@ -58,5 +59,24 @@ jobs:
         with:
           name: StereoFit-x86_64-AppImage
           path: dist/*.AppImage
+          if-no-files-found: error
+          retention-days: 7
+
+  macos-arm64-package:
+    # macos-15 is Apple Silicon (arm64) on GitHub-hosted runners.
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Build macOS app and DMG
+        run: scripts/build_macos.sh --clean
+
+      - name: Upload macOS arm64 DMG artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: StereoFit-arm64-DMG
+          path: dist/*.dmg
           if-no-files-found: error
           retention-days: 7

@@ -1,0 +1,28 @@
+StereoFit @VERSION@ for macOS (Apple Silicon / arm64)
+Built @DATE@
+
+This application bundle includes the following components:
+
+StereoFit @VERSION@
+  MIT License. See LICENSE in this directory.
+
+Python @PYTHON_VERSION@
+  Standalone relocatable runtime from python-build-standalone @PBS_RELEASE@,
+  including Tcl/Tk 9.
+  https://github.com/astral-sh/python-build-standalone
+  Python License. See python-LICENSE.txt in this directory.
+
+Python packages
+  customtkinter, tkinterdnd2 (with only the macOS arm64 Tcl/Tk 9 TkDND
+  binaries kept), Pillow, darkdetect and packaging.
+  Their license files are stored alongside each package under
+  Resources/python/lib/python3.11/site-packages/.
+
+FFmpeg / FFprobe
+  Static macOS arm64 GPL build @FFMPEG_BUILD@ by Martin Riedl.
+  https://ffmpeg.martin-riedl.de/
+  Download: @FFMPEG_URL@
+  FFmpeg is free software licensed under the GNU General Public License,
+  version 3. See ffmpeg-GPLv3.txt in this directory. Corresponding FFmpeg
+  source code is available from https://ffmpeg.org/download.html and the
+  build configuration is shown by running: ffmpeg -version

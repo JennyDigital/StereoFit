@@ -1432,12 +1432,12 @@ HELP_TOPICS: Tuple[Tuple[str, Tuple[Tuple[str, Tuple[str, ...]], ...]], ...] = (
             (
                 "File menu",
                 (
-                    "Save writes the current blacklist rules to the blacklist file in "
-                    "use. Save As writes them to a new JSON file and makes that file the "
-                    "current blacklist. Load validates and loads another blacklist JSON "
-                    "file.",
-                    "Loading a blacklist with different rules resets compatibility ticks "
-                    "to that blacklist's defaults while keeping the output folder and "
+                    "Save writes the current blacklist rules, compatibility ticks and "
+                    "selected output formats to the blacklist file in use. Save As "
+                    "writes them to a new JSON file and makes that file the current "
+                    "blacklist. Load validates and loads another blacklist JSON file.",
+                    "Loading a blacklist restores the compatibility ticks and output "
+                    "formats saved in that file while keeping the output folder and "
                     "Audio only preference.",
                 ),
             ),
@@ -1491,8 +1491,8 @@ HELP_TOPICS: Tuple[Tuple[str, Tuple[Tuple[str, Tuple[str, ...]], ...]], ...] = (
                 (
                     "Compatibility ticks, output formats, Audio only and the output "
                     "folder are saved per user. Saved ticks apply only while the "
-                    "blacklist fingerprint matches, so changing or loading a blacklist "
-                    "starts cleanly from its defaults.",
+                    "blacklist fingerprint matches, so loading another blacklist starts "
+                    "from the ticks and output formats saved in that file.",
                 ),
             ),
         ),

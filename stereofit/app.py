@@ -1244,11 +1244,18 @@ class StereoFitApp(_AppRoot):
         return default_blacklist_path()
 
     def save_blacklist_file(self, path: Path) -> bool:
-        """Write the current blacklist rules to *path* atomically."""
+        """Write the current blacklist rules and ticks to *path* atomically."""
         if self._busy:
             return False
         target = Path(path).expanduser()
-        payload = self._rules.to_dict()
+        payload = self._rules.with_compatible(
+            compatible_video=self._prefs.compatible_video,
+            compatible_audio=self._prefs.compatible_audio,
+            compatible_video_codecs=self._prefs.compatible_video_codecs,
+            compatible_audio_codecs=self._prefs.compatible_audio_codecs,
+            target_video=self._prefs.target_video or self._rules.target_video,
+            target_audio=self._prefs.target_audio or self._rules.target_audio,
+        ).to_dict()
         temp_path = target.with_name(f".{target.name}.tmp")
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -1277,6 +1284,7 @@ class StereoFitApp(_AppRoot):
             self._rules = CompatibilityRules.from_dict(payload, source=str(target))
         except BlacklistError:
             pass
+        self._save_prefs()
         self._set_status(
             f"Blacklist saved to {_display_path(target, 54)}.", theme.TEXT_SOFT
         )
@@ -1330,21 +1338,20 @@ class StereoFitApp(_AppRoot):
                     pass
             return False
 
-        changed = loaded.fingerprint != self._rules.fingerprint
         self._rules = loaded
-        if changed:
-            # Saved ticks belong to the previous blacklist.  Start from the
-            # loaded blacklist's defaults, keeping folder and Audio only.
-            self._prefs.compatible_video = set(loaded.default_video_compatible)
-            self._prefs.compatible_audio = set(loaded.default_audio_compatible)
-            self._prefs.compatible_video_codecs = set(
-                loaded.default_video_codecs_compatible
-            )
-            self._prefs.compatible_audio_codecs = set(
-                loaded.default_audio_codecs_compatible
-            )
-            self._prefs.target_video = loaded.target_video
-            self._prefs.target_audio = loaded.target_audio
+        # A blacklist's defaults carry its saved ticks: File -> Save writes the
+        # current ticks into the incompatible lists.  Always restore them when
+        # loading, keeping the output folder and Audio only preference.
+        self._prefs.compatible_video = set(loaded.default_video_compatible)
+        self._prefs.compatible_audio = set(loaded.default_audio_compatible)
+        self._prefs.compatible_video_codecs = set(
+            loaded.default_video_codecs_compatible
+        )
+        self._prefs.compatible_audio_codecs = set(
+            loaded.default_audio_codecs_compatible
+        )
+        self._prefs.target_video = loaded.target_video
+        self._prefs.target_audio = loaded.target_audio
         self._normalise_output_targets()
         self._sync_output_format_controls()
         self._rebuild_compat_list()

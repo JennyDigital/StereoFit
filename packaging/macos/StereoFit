@@ -1,0 +1,39 @@
+#!/bin/sh
+# StereoFit.app launcher.
+#
+# The bundle contains a standalone Python runtime (with Tcl/Tk), the Python
+# dependencies and static ffmpeg/ffprobe binaries under Contents/Resources.
+# Keep this file POSIX sh and avoid host Python settings so Finder launches
+# behave the same as terminal launches.
+set -eu
+
+# Resolve $0 if it is a symlink (older macOS releases lack readlink -f).
+SCRIPT="$0"
+while [ -L "$SCRIPT" ]; do
+    DIR="$(cd -P -- "$(dirname -- "$SCRIPT")" && pwd)"
+    LINK="$(readlink "$SCRIPT")"
+    case "$LINK" in
+        /*) SCRIPT="$LINK" ;;
+        *) SCRIPT="$DIR/$LINK" ;;
+    esac
+done
+HERE="$(cd -P -- "$(dirname -- "$SCRIPT")/.." && pwd)"
+RESOURCES="$HERE/Resources"
+
+# Prefer the bundled FFmpeg tools over whatever is installed on the host.
+export PATH="$RESOURCES/bin:$PATH"
+
+# Isolate the bundled Python from host settings and user site-packages.
+unset PYTHONHOME PYTHONPATH
+export PYTHONNOUSERSITE=1
+export PYTHONUTF8=1
+export PYTHONDONTWRITEBYTECODE=1
+
+# Point Tcl/Tk at the bundled script libraries so the app is independent of
+# any Tcl/Tk installation on the host.
+if [ -d "$RESOURCES/python/lib/tcl9.0" ]; then
+    export TCL_LIBRARY="$RESOURCES/python/lib/tcl9.0"
+    export TK_LIBRARY="$RESOURCES/python/lib/tk9.0"
+fi
+
+exec "$RESOURCES/python/bin/python3.11" -m stereofit "$@"

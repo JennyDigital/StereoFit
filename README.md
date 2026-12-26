@@ -92,9 +92,11 @@ and copied counts. Failed or cancelled rows stay clearly marked.*
   resized down to 1180x720. A custom dark theme and generated app icon keep it
   readable without relying on the system theme.
 - **Blacklist File menu and built-in help.** The **File** menu can **Save** the
-  active blacklist, **Save As** to a new JSON file, and **Load** another
-  validated blacklist at runtime. Loading changed rules resets compatibility
-  ticks to the new blacklist defaults. The **Info** menu has **About** (name,
+  active blacklist together with the current compatibility ticks and selected
+  output formats, **Save As** to a new JSON file, and **Load** another validated
+  blacklist at runtime. Loading a blacklist restores the ticks and output
+  formats saved in that file while keeping the output folder and Audio only
+  preference. The **Info** menu has **About** (name,
   version, build/runtime details and the MIT license in a scrollable pane) and
   **Help**, a categorized guide covering
   adding files, compatibility, output formats, conversion, shortcuts and
@@ -228,6 +230,63 @@ is skipped with the usual "Drag & drop unavailable" chip. FUSE is only needed
 to mount the AppImage directly, not with `--appimage-extract-and-run`. Bundled
 license information is under `usr/share/doc/stereofit/` inside the image,
 including the GPLv3 notice and source information for the FFmpeg build.
+
+### macOS app (Apple Silicon)
+
+For an M-series Mac without Python, Tk or FFmpeg installed, build the
+self-contained app and drag-to-install DMG on an arm64 Mac:
+
+```bash
+scripts/build_macos.sh
+```
+
+The script produces `dist/StereoFit-0.1.0-arm64.dmg` (about 90 MB). Open it and
+drag **StereoFit** onto the **Applications** folder link:
+
+```bash
+open dist/StereoFit-0.1.0-arm64.dmg
+```
+
+The app bundle contains everything the app needs at runtime:
+
+- standalone Python 3.11.18 with Tcl/Tk 9 (relocatable python-build-standalone
+  runtime for macOS arm64);
+- pinned `customtkinter`, `tkinterdnd2` (with only the macOS arm64 Tcl/Tk 9
+  TkDND binaries kept), `Pillow`, `darkdetect` and `packaging`;
+- StereoFit itself, its blacklist, a `.icns` app icon and license notices;
+- static arm64 `ffmpeg` and `ffprobe` binaries from Martin Riedl's FFmpeg build
+  server (`N-129895-g2e35c08f41`), placed first on `PATH` by the bundle's
+  launcher so the app uses the bundled FFmpeg.
+
+The script is the macOS counterpart to the AppImage build. It downloads and
+SHA-256-verifies the pinned Python runtime and FFmpeg archives, installs the
+pinned Python dependencies from `packaging/requirements-macos.txt`, prunes
+build tools and unused architecture files, writes `Info.plist` and the icon,
+signs the app (ad-hoc by default), packages the DMG with an Applications
+symlink, and verifies that the mounted app starts and reports `StereoFit 0.1.0`
+with the bundled FFmpeg. Downloads are cached in `build/macos-cache` so later
+builds are quick.
+
+Build prerequisites on an Apple Silicon Mac: the built-in `curl`, `tar`,
+`unzip`, `shasum`, `sips`, `iconutil`, `codesign`, `hdiutil` and `plutil`
+tools. Host Python, Tk or FFmpeg are not needed for building. Useful options:
+
+```bash
+scripts/build_macos.sh --clean                  # fresh staging build directory
+scripts/build_macos.sh --output /tmp/StereoFit.dmg
+scripts/build_macos.sh --sign "Developer ID Application: Your Name (TEAMID)"
+scripts/build_macos.sh --help
+```
+
+The default build is ad-hoc signed, so the first launch of a downloaded copy
+may show a Gatekeeper warning: right-click **StereoFit** in Applications and
+choose **Open**, or run
+`xattr -dr com.apple.quarantine /Applications/StereoFit.app`. For public
+distribution without that prompt, sign with a Developer ID Application
+certificate via `--sign` and notarize the resulting app/DMG with Apple's
+`notarytool`. Bundled license information is under
+`StereoFit.app/Contents/Resources/doc/stereofit/`, including the GPLv3 notice
+and source information for the FFmpeg build.
 
 ## Using StereoFit
 
@@ -600,16 +659,18 @@ on X11/Tk 8.6.
 
 ### GitHub Actions
 
-The workflow in `.github/workflows/tests.yml` is **manual-only** and runs a
-single job on Python 3.11: full test suite under Xvfb, AppImage build and
-artifact upload. This repository is private, and automatic workflow runs on
-private repositories consume the account's included Actions minutes, so pushes
-do not trigger it. To run it, open **Actions → CI (manual) → Run workflow**.
-Running the same commands locally costs nothing:
+The workflow in `.github/workflows/tests.yml` is **manual-only**. It runs the
+full test suite under Xvfb plus the AppImage build on Python 3.11 Linux, and a
+separate macOS arm64 job that builds the app and DMG and uploads both artifacts.
+This repository is private, and automatic workflow runs on private repositories
+consume the account's included Actions minutes, so pushes do not trigger it.
+To run it, open **Actions → CI (manual) → Run workflow**. Running the same
+commands locally costs nothing:
 
 ```bash
 xvfb-run -a python -m pytest -q
 scripts/build_appimage.sh --clean
+scripts/build_macos.sh --clean
 ```
 
 If the repository becomes public, standard GitHub-hosted runners are free for
@@ -650,12 +711,15 @@ docs/
   screenshots/        README screenshots of the current interface
 packaging/
   requirements-appimage.txt  Pinned runtime packages bundled in the AppImage
+  requirements-macos.txt     Pinned runtime packages bundled in the macOS app
   appimage/           AppRun, desktop entry, AppStream metadata, notices
+  macos/              Info.plist template, app launcher, notices, GPLv3 text
 scripts/
   build_appimage.sh   Builds dist/StereoFit-<version>-x86_64.AppImage
+  build_macos.sh      Builds dist/StereoFit-<version>-arm64.dmg
   make_icon.py        Regenerates the icon with Pillow
 tests/                pytest suite (unit, FFmpeg integration, GUI)
-dist/                 Generated AppImages (ignored by git)
+dist/                 Generated AppImage/DMG artifacts (ignored by git)
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines and
@@ -691,5 +755,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines and
 
 Roadmap ideas: quality/bitrate presets for each output format, optional
 folder-structure preservation, parallel jobs on multi-core machines, per-file
-format overrides, and standalone Windows/macOS builds (the Linux x86_64
-AppImage build lives in `scripts/build_appimage.sh`).
+format overrides, and standalone Windows builds (the Linux x86_64 AppImage
+lives in `scripts/build_appimage.sh` and the macOS Apple Silicon DMG lives in
+`scripts/build_macos.sh`).

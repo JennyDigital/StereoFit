@@ -28,6 +28,8 @@ dist/
 *.AppImage
 *.AppImage.download
 *.AppImage.zsync
+*.dmg
+*.dmg.download
 squashfs-root/
 AppDir/
 
