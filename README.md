@@ -11,8 +11,9 @@ track and saves audio instead.
 
 ![StereoFit main window](docs/screenshots/main.png)
 
-*The **Output files** card shows the current save folder and the **OUTPUT
-FORMAT** selectors (`MP4` for video and `MP3`/`WAV` for audio by default).
+*The **Output files** card shows the current save folder, the **OUTPUT
+FORMAT** selectors (`MP4` for video and `MP3`/`WAV` for audio by default) and
+the **MAX RESOLUTION** menu (`1080p`, `720p`, `480p` or `No limit`).
 Containers and encodings each have their own compatibility list, and every
 conversion row explains why a file will be converted.*
 
@@ -58,6 +59,14 @@ and copied counts. Failed or cancelled rows stay clearly marked.*
   selected containers are locked ticked and marked `Output · …` in the
   compatibility view; choices are saved per user and re-plan every output
   immediately.
+- **Maximum resolution menu.** The **MAX RESOLUTION** selector under
+  **OUTPUT FORMAT** caps video at `1080p` (the default), `720p`, `480p` or
+  `No limit`. Choosing `720p` or `480p` is an optional scaling limit: larger
+  compatible files are converted and scaled down (never upscaled), and a
+  visible warning explains that scaling can cause playback issues on some
+  stereos. `No limit` removes the resolution check and keeps source dimensions
+  when converting. The choice is saved per user and re-plans the queue
+  immediately.
 - **Audio only checkbox** strips the video part. Video files are converted to
   the selected audio output format (MP3 by default) even when their container
   and encodings (for example MP4 with H.264 + AAC) are normally ticked;
@@ -95,19 +104,19 @@ and copied counts. Failed or cancelled rows stay clearly marked.*
   active blacklist together with the current compatibility ticks and selected
   output formats, **Save As** to a new JSON file, and **Load** another validated
   blacklist at runtime. Loading a blacklist restores the ticks and output
-  formats saved in that file while keeping the output folder and Audio only
-  preference. The **Info** menu has **About** (name,
+  formats saved in that file while keeping the output folder, maximum
+  resolution and Audio only preference. The **Info** menu has **About** (name,
   version, build/runtime details and the MIT license in a scrollable pane) and
   **Help**, a categorized guide covering
   adding files, compatibility, output formats, conversion, shortcuts and
   troubleshooting.
 - **Remembers your stereo.** Container and encoding ticks, selected output
-  formats, the Audio only flag and the output folder are saved per user.
-  Saved ticks only apply while the blacklist is unchanged, so updating the
-  blacklist starts cleanly from the new defaults; output formats are restored
-  when they are still ticked and otherwise fall back to the blacklist
-  defaults. **Reset ticks** restores the blacklist defaults for both layers at
-  any time.
+  formats, maximum resolution, the Audio only flag and the output folder are
+  saved per user. Saved ticks only apply while the blacklist is unchanged, so
+  updating the blacklist starts cleanly from the new defaults; output formats
+  are restored when they are still ticked and otherwise fall back to the
+  blacklist defaults. **Reset ticks** restores the blacklist defaults for both
+  layers at any time.
 - **Graceful fallbacks.** If `tkinterdnd2` cannot load, the app still works
   with the browse buttons and shows a "Drag & drop unavailable" chip. If FFmpeg
   is missing, the header chip turns red, conversion is disabled and the footer
@@ -326,7 +335,11 @@ and source information for the FFmpeg build.
    video or audio container currently ticked in the compatible lists (with the
    default ticks: MP4 for video; MP3 or WAV for audio). Defaults are still MP4
    and MP3. Tick another compatible container, such as MKV or FLAC, and it
-   immediately joins the output selector.
+   immediately joins the output selector. The **MAX RESOLUTION** menu underneath
+   caps video at 1080p (the default), 720p, 480p or No limit. Selecting 720p or
+   480p shows a warning that scaling can cause playback issues on some stereos
+   and makes larger videos convert instead of copying; No limit keeps source
+   dimensions and removes the resolution check.
 5. **Convert** — press the teal button (`Convert 2 · Copy 3`, for example).
    Watch per-file status, the footer line and the progress bar. **Cancel**
    stops the current FFmpeg process and deletes its incomplete file; completed
@@ -367,7 +380,7 @@ Otherwise it is converted.
 
 | Input | Normal mode | Audio only |
 | --- | --- | --- |
-| Ticked video container + ticked video/audio encodings within limits (e.g. MP4 with H.264 + AAC, ≤1080p, ≤30 fps, 8-bit 4:2:0, stereo ≤48 kHz) | Copied unchanged | Converted to the selected audio format (MP3 by default), video stripped |
+| Ticked video container + ticked video/audio encodings within limits (e.g. MP4 with H.264 + AAC, within the selected maximum resolution, ≤30 fps, 8-bit 4:2:0, stereo ≤48 kHz) | Copied unchanged | Converted to the selected audio format (MP3 by default), video stripped |
 | Ticked video container but unticked/unsupported encoding or over a limit (e.g. MP4 with HEVC, AC-3, 10-bit video, 4K or 60 fps) | Converted to the selected video format (MP4 with H.264 + AAC by default) | Converted to the selected audio format (MP3 by default), video stripped |
 | Unticked video container (MKV, AVI, MOV, …) | Converted to the selected video format (MP4 by default) | Converted to the selected audio format (MP3 by default), video stripped |
 | Ticked audio container + ticked audio encoding within limits (MP3, or WAV with PCM by default) | Copied unchanged | Copied unchanged |
@@ -394,11 +407,13 @@ always matches what will happen next.
    Encodings ticks. Standalone audio files must have an audio stream; a video
    file may be silent.
 4. **Pass-through safety limits:** the conversion target is conservative, so a
-   file is only copied when it already fits the same envelope: at most
-   **1920x1080**, **30 fps**, 8-bit 4:2:0 planar video (`yuv420p` or
-   `yuvj420p`; 10/12-bit, 4:2:2 and 4:4:4 are converted), **2 audio channels**
-   and **48 kHz** audio. Unknown frame rate/width/height/pixel-format values
-   are not rejected on their own.
+   file is only copied when it already fits the same envelope: at most the
+   selected **maximum resolution** (`1920x1080` by default, or `1280x720` /
+   `854x480` when a lower limit is chosen; `No limit` skips the resolution
+   check), **30 fps**, 8-bit 4:2:0 planar video (`yuv420p` or `yuvj420p`;
+   10/12-bit, 4:2:2 and 4:4:4 are converted), **2 audio channels** and
+   **48 kHz** audio. Unknown frame
+   rate/width/height/pixel-format values are not rejected on their own.
 5. **Unreadable or unknown files:** if FFprobe cannot read a file, or a stream
    uses an encoding family that is not in the known catalog, the file is marked
    incompatible (`inspection failed` or `unknown video/audio codec`) and
@@ -424,7 +439,9 @@ Examples:
   MPEG-4 video encoding must be ticked too, otherwise the reason is
   `MPEG-4 unticked`.
 - **H.264 MP4 at 3840x2160 or 60 fps:** converted with `over 1920x1080` or
-  `over 30 fps` even when H.264 and MP4 are ticked.
+  `over 30 fps` even when H.264 and MP4 are ticked. With **MAX RESOLUTION**
+  set to 720p, even a compatible 1920x1080 H.264 MP4 is converted with
+  `over 1280x720`.
 - **WAV with 16-bit stereo PCM:** copied by default (`WAV` and `PCM / WAV`
   ticked). **WAV with 6-channel PCM:** converted with `over 2 channels`.
 - **FLAC:** both the `FLAC` container and the `FLAC` audio encoding start
@@ -596,10 +613,14 @@ archival quality. The profile lives in `stereofit/ffmpeg_backend.py`.
 - Video: H.264 Constrained Baseline profile, level 4.0 (`libx264 -profile:v
   baseline -level:v 4.0`), CRF 23, `medium` preset, 8-bit 4:2:0 (`yuv420p`),
   30 fps.
-- Resolution: scaled down to fit within 1920x1080 while preserving aspect
-  ratio; dimensions are rounded to even numbers. Smaller videos are not
-  upscaled. This includes portrait videos (for example 1080x1920 becomes
-  608x1080).
+- Resolution: scaled down to fit within the selected **MAX RESOLUTION**
+  (1920x1080 by default, optionally 1280x720, 854x480 or No limit) while
+  preserving aspect ratio; dimensions are rounded to even numbers. Smaller
+  videos are not upscaled. This includes portrait videos (for example
+  1080x1920 becomes 608x1080 at the default limit). No limit keeps the source
+  dimensions without applying a scale filter. Scaling to an optional lower
+  limit can cause playback issues on some stereos, so the app warns when 720p
+  or 480p is selected.
 - Audio: AAC-LC, 160 kbit/s, 48 kHz, stereo. A video without an audio track is
   still converted without inventing audio.
 - Streams: the first video stream and first audio stream are kept. Subtitles,
@@ -631,7 +652,8 @@ profile (for example WAV writes 16-bit PCM stereo, and MKV keeps H.264/AAC).
 > **Container + encoding validation.** An extension only names a container.
 > Every added file is probed with FFprobe, and ticked containers are trusted
 > only when their primary encodings are ticked as well and fit the pass-through
-> limits (≤1920x1080, ≤30 fps, 8-bit 4:2:0, stereo, ≤48 kHz). Codec
+> limits (at most the selected maximum resolution, 1920x1080 by default, ≤30
+> fps, 8-bit 4:2:0, stereo, ≤48 kHz). Codec
 > profiles/levels and bitrates are not inspected, and only primary streams are
 > considered. The active output containers and required output encodings
 > (`H.264 / AVC`, `AAC`, `MP3`) are locked ticked in the interface.
@@ -735,17 +757,17 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines and
   behaviour, or secondary audio/subtitle streams. A ticked MP4 containing
   unusual H.264 parameters within the size/fps limits will therefore pass
   through; tick only the containers and encodings you have verified.
-- Pass-through safety limits mirror the conversion target (1920x1080, 30 fps,
-  8-bit 4:2:0, stereo, 48 kHz) and are not user-configurable in the UI yet.
-  Lower-resolution-only head units would still need their H.264 files
-  re-encoded by unticking something or using a different profile.
+- Pass-through safety limits mirror the conversion target (maximum resolution
+  1080p by default with 720p, 480p and No limit presets, 30 fps, 8-bit 4:2:0,
+  stereo, 48 kHz). The resolution limit is selectable; the other limits are not
+  user-configurable yet.
 - Output is flattened; folder structure from the source is not preserved.
-- One FFmpeg job runs at a time. Converted video is fixed to 30 fps and at most
-  1920x1080; there are no quality, bitrate or output-resolution controls in the
-  UI yet. The encoder settings for each output container live in
-  `ffmpeg_backend.py`; containers without a dedicated profile fall back to the
-  default H.264/AAC or MP3 arguments, so stick to the profiled formats listed
-  above.
+- One FFmpeg job runs at a time. Converted video is fixed to 30 fps and the
+  selected maximum resolution (1080p by default); there are no quality or
+  bitrate controls in the UI yet. The encoder settings for each output
+  container live in `ffmpeg_backend.py`; containers without a dedicated profile
+  fall back to the default H.264/AAC or MP3 arguments, so stick to the profiled
+  formats listed above.
 - Only the first video and first audio stream are kept; subtitles, chapters and
   most metadata are dropped. DRM-protected files are not supported.
 - If a unit rejects even StereoFit's Baseline MP4 or MP3 output, the stereo may

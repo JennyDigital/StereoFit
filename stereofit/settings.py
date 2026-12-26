@@ -15,7 +15,11 @@ from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Set
 
 from .compatibility import CompatibilityRules
-from .models import MediaKind
+from .models import (
+    DEFAULT_MAX_RESOLUTION,
+    MediaKind,
+    find_resolution_limit,
+)
 
 APP_DIR_NAME = "StereoFit"
 CONFIG_DIR_ENV = "STEREOTFIT_CONFIG_DIR"
@@ -61,6 +65,8 @@ class Preferences:
     # blacklist's default target is used.
     target_video: str = ""
     target_audio: str = ""
+    # Maximum output resolution preset (for example "1080p" or "720p").
+    max_resolution: str = DEFAULT_MAX_RESOLUTION
 
 
 class SettingsStore:
@@ -104,11 +110,18 @@ def preferences_from_saved(
         output_dir=Path(fallback_output_dir) if fallback_output_dir else default_output_dir(),
         target_video=rules.target_video,
         target_audio=rules.target_audio,
+        max_resolution=DEFAULT_MAX_RESOLUTION,
     )
 
     if isinstance(saved.get("audio_only"), bool):
         # Audio-only is independent of the blacklist, so it is always restored.
         prefs.audio_only = saved["audio_only"]
+
+    saved_limit = find_resolution_limit(saved.get("max_resolution")) if isinstance(
+        saved.get("max_resolution"), str
+    ) else None
+    if saved_limit is not None:
+        prefs.max_resolution = saved_limit.value
 
     raw_output = saved.get("output_dir")
     if isinstance(raw_output, str) and raw_output.strip():
@@ -210,6 +223,7 @@ def preferences_to_saved(prefs: Preferences, rules: CompatibilityRules) -> Dict[
         "output_dir": str(prefs.output_dir),
         "target_video": target_video,
         "target_audio": target_audio,
+        "max_resolution": prefs.max_resolution,
     }
 
 

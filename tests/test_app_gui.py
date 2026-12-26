@@ -7,6 +7,7 @@ import os
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable, List, Optional
@@ -659,6 +660,101 @@ def test_remove_kept_button_drops_only_copy_rows(app_factory, tmp_path: Path) ->
     assert app._details_window is None
     assert [job.input_name for job in app._jobs] == ["song.flac"]
     assert "Removed 1 kept file." in app.status_label.cget("text")
+
+
+def test_max_resolution_menu_warns_replans_and_persists(
+    app_factory, tmp_path: Path
+) -> None:
+    settings_path = tmp_path / "settings.json"
+
+    def hd_probe(path: Path) -> MediaInfo:
+        info = fake_probe(path)
+        if info.video is not None:
+            return replace(
+                info, video=replace(info.video, width=1920, height=1080)
+            )
+        return info
+
+    app = app_factory(
+        settings_path=settings_path,
+        tools=fake_tools_available(),
+        probe_media=hd_probe,
+    )
+    app._prefs.output_dir = tmp_path / "out"
+    app._refresh_plan()
+    app.update()
+
+    assert app.max_resolution_menu.cget("values") == [
+        "1080p",
+        "720p",
+        "480p",
+        "No limit",
+    ]
+    assert app.max_resolution_menu.get() == "1080p"
+    assert app.resolution_menu is app.max_resolution_menu
+    assert not app.resolution_warning.winfo_manager()
+
+    touch(tmp_path / "in" / "big.mp4")
+    app.add_paths([tmp_path / "in"])
+    app.update()
+    wait_analyzed(app)
+    assert app._jobs[0].action is Action.COPY
+    assert app._jobs[0].max_resolution == "1080p"
+
+    app.max_resolution_menu._select("720p")
+    app.update()
+
+    assert app._prefs.max_resolution == "720p"
+    assert app.max_resolution_menu.get() == "720p"
+    assert app._jobs[0].action is Action.CONVERT_VIDEO
+    assert app._jobs[0].reason == "over 1280x720"
+    assert app._jobs[0].max_resolution == "720p"
+    assert app.resolution_warning.winfo_manager()
+    assert "Scaling to 720p" in app.resolution_warning.cget("text")
+    assert "playback issues" in app.resolution_warning.cget("text")
+    assert "Scaling can cause playback issues" in app.status_label.cget("text")
+    assert SettingsStore(settings_path).load()["max_resolution"] == "720p"
+
+    # Unsupported values are refused without changing the selection.
+    app.set_max_resolution("4k")
+    app.update()
+    assert app._prefs.max_resolution == "720p"
+    assert app.max_resolution_menu.get() == "720p"
+    assert "not a supported maximum resolution" in app.status_label.cget("text")
+
+    # The choice and warning are restored in a fresh window.
+    app.destroy()
+    restored = app_factory(
+        settings_path=settings_path,
+        tools=fake_tools_available(),
+        probe_media=hd_probe,
+    )
+    restored.update()
+    assert restored._prefs.max_resolution == "720p"
+    assert restored.max_resolution_menu.get() == "720p"
+    assert restored.resolution_warning.winfo_manager()
+    assert "Scaling to 720p" in restored.resolution_warning.cget("text")
+
+    restored.set_max_resolution("1080p")
+    restored.update()
+    assert restored._prefs.max_resolution == "1080p"
+    assert restored.max_resolution_menu.get() == "1080p"
+    assert not restored.resolution_warning.winfo_manager()
+    assert "Maximum resolution set to 1080p." in restored.status_label.cget("text")
+    assert SettingsStore(settings_path).load()["max_resolution"] == "1080p"
+
+    restored.add_paths([tmp_path / "in"])
+    restored.update()
+    wait_analyzed(restored)
+    restored.max_resolution_menu._select("No limit")
+    restored.update()
+    assert restored._prefs.max_resolution == "none"
+    assert restored.max_resolution_menu.get() == "No limit"
+    assert restored._jobs[0].action is Action.COPY
+    assert restored._jobs[0].max_resolution == "none"
+    assert not restored.resolution_warning.winfo_manager()
+    assert "Maximum resolution set to No limit." in restored.status_label.cget("text")
+    assert SettingsStore(settings_path).load()["max_resolution"] == "none"
 
 
 def test_rows_update_in_place_instead_of_being_rebuilt(app_factory, tmp_path: Path) -> None:
@@ -1550,7 +1646,13 @@ def test_info_menu_about_and_categorized_help(
     expected = {
         "Adding files": ["red cross", "File details"],
         "Compatibility": ["Containers and encodings", "Reset ticks"],
-        "Output and conversion": ["OUTPUT FORMAT", "Audio only", "Cancel"],
+        "Output and conversion": [
+            "OUTPUT FORMAT",
+            "MAX RESOLUTION",
+            "Scaling",
+            "Audio only",
+            "Cancel",
+        ],
         "Menus and shortcuts": ["Save As", "Load", "Help", "Ctrl+O"],
         "Troubleshooting": ["FFmpeg", "Drag and drop"],
     }

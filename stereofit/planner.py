@@ -15,15 +15,23 @@ from typing import Iterable, List, Optional, Set, Tuple
 from .codecs import codec_spec, required_codecs
 from .compatibility import CompatibilityRules
 from .media import MediaInfo
-from .models import Action, InputFile, Job, MediaKind
+from .models import (
+    Action,
+    DEFAULT_MAX_RESOLUTION,
+    InputFile,
+    Job,
+    MediaKind,
+    resolution_limit,
+)
 from .scanner import extension_of
 
 # Pass-through limits mirror the conversion target profile.  A file with a
 # ticked codec that exceeds these would still choke a cheap head unit, so it is
 # converted to stay within the same safe bounds.  Keep in sync with
 # ffmpeg_backend.MAX_WIDTH / MAX_HEIGHT / MAX_FPS.
-MAX_PASSTHROUGH_WIDTH = 1920
-MAX_PASSTHROUGH_HEIGHT = 1080
+_DEFAULT_RESOLUTION = resolution_limit(DEFAULT_MAX_RESOLUTION)
+MAX_PASSTHROUGH_WIDTH = _DEFAULT_RESOLUTION.width
+MAX_PASSTHROUGH_HEIGHT = _DEFAULT_RESOLUTION.height
 MAX_PASSTHROUGH_FPS = 30.5
 MAX_PASSTHROUGH_CHANNELS = 2
 MAX_PASSTHROUGH_SAMPLE_RATE = 48000
@@ -47,6 +55,9 @@ def _video_reasons(
     info: MediaInfo,
     rules: CompatibilityRules,
     compatible_video_codecs: Set[str],
+    *,
+    max_width: Optional[int] = MAX_PASSTHROUGH_WIDTH,
+    max_height: Optional[int] = MAX_PASSTHROUGH_HEIGHT,
 ) -> List[str]:
     video = info.video
     if video is None:
@@ -61,11 +72,13 @@ def _video_reasons(
     if video.pix_fmt and video.pix_fmt.lower() not in ACCEPTED_PIXEL_FORMATS:
         reasons.append(_pixel_format_reason(video.pix_fmt))
     if (
-        video.width is not None
+        max_width is not None
+        and max_height is not None
+        and video.width is not None
         and video.height is not None
-        and (video.width > MAX_PASSTHROUGH_WIDTH or video.height > MAX_PASSTHROUGH_HEIGHT)
+        and (video.width > max_width or video.height > max_height)
     ):
-        reasons.append(f"over {MAX_PASSTHROUGH_WIDTH}x{MAX_PASSTHROUGH_HEIGHT}")
+        reasons.append(f"over {max_width}x{max_height}")
     if video.fps is not None and video.fps > MAX_PASSTHROUGH_FPS:
         reasons.append("over 30 fps")
     return reasons
@@ -106,6 +119,7 @@ def compatibility_for(
     *,
     target_video: Optional[str] = None,
     target_audio: Optional[str] = None,
+    max_resolution: Optional[str] = None,
 ) -> Tuple[Optional[Action], Tuple[str, ...]]:
     """Return ``(action, reasons)`` for one input.
 
@@ -142,7 +156,14 @@ def compatibility_for(
             return Action.CONVERT_VIDEO, (f"{ext.upper()} unticked",)
         if info is None:
             return Action.CONVERT_VIDEO, ("inspection failed",)
-        reasons = _video_reasons(info, rules, video_codec_ticks)
+        limit = resolution_limit(max_resolution)
+        reasons = _video_reasons(
+            info,
+            rules,
+            video_codec_ticks,
+            max_width=limit.width,
+            max_height=limit.height,
+        )
         reasons += _audio_reasons(
             info, rules, audio_codec_ticks, require_stream=False
         )
@@ -175,6 +196,7 @@ def decide_action(
     analyzed: bool = True,
     target_video: Optional[str] = None,
     target_audio: Optional[str] = None,
+    max_resolution: Optional[str] = None,
 ) -> Action:
     """Convenience wrapper returning just the action for a single file."""
     probe = InputFile(Path(f"input.{ext.lower().lstrip('.')}"), kind, info=info, analyzed=analyzed)
@@ -188,6 +210,7 @@ def decide_action(
         audio_only,
         target_video=target_video,
         target_audio=target_audio,
+        max_resolution=max_resolution,
     )
     return action if action is not None else Action.ANALYZE
 
@@ -232,6 +255,7 @@ def plan_jobs(
     compatible_audio_codecs: Optional[Iterable[str]] = None,
     target_video: Optional[str] = None,
     target_audio: Optional[str] = None,
+    max_resolution: Optional[str] = None,
 ) -> List[Job]:
     """Build the complete, collision-free output plan.
 
@@ -257,6 +281,7 @@ def plan_jobs(
         output_dir = output_dir.absolute()
 
     items = list(inputs)
+    resolution = resolution_limit(max_resolution)
     video_target = rules.resolve_output_target(
         MediaKind.VIDEO, target_video, compatible_video
     )
@@ -305,6 +330,7 @@ def plan_jobs(
                     output_ext=ext,
                     origin=item.origin,
                     media_duration=media_duration,
+                    max_resolution=resolution.value,
                 )
             )
             continue
@@ -319,6 +345,7 @@ def plan_jobs(
             audio_only,
             target_video=video_target,
             target_audio=audio_target,
+            max_resolution=resolution.value,
         )
         if action is None:  # pragma: no cover - needs_analysis handled above
             action = Action.ANALYZE
@@ -358,6 +385,7 @@ def plan_jobs(
                 reason=reason,
                 media_duration=media_duration,
                 in_place=in_place,
+                max_resolution=resolution.value,
             )
         )
     return jobs

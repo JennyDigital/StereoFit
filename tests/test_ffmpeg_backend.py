@@ -167,6 +167,32 @@ def test_video_command_is_conservative_and_safe() -> None:
     assert cmd.index("-i") < cmd.index("/in/clip.mkv")
 
 
+def test_video_command_uses_selected_max_resolution() -> None:
+    tools = FFmpegTools(ffmpeg="/opt/ffmpeg", ffprobe="/opt/ffprobe", version="test")
+    hd = build_video_command(tools, Path("/in/clip.mkv"), Path("/out/clip.part.mp4"))
+    assert VIDEO_FILTER in hd
+    sd = build_video_command(
+        tools,
+        Path("/in/clip.mkv"),
+        Path("/out/clip.part.mp4"),
+        max_resolution="480p",
+    )
+    joined = " ".join(sd)
+    assert "min(854,iw)" in joined and "min(480,ih)" in joined
+    assert "min(1920,iw)" not in joined
+    assert "fps=30" in joined
+
+    unlimited = build_video_command(
+        tools,
+        Path("/in/clip.mkv"),
+        Path("/out/clip.part.mp4"),
+        max_resolution="none",
+    )
+    unlimited_joined = " ".join(unlimited)
+    assert "-vf" in unlimited and "fps=30" in unlimited_joined
+    assert "scale=" not in unlimited_joined
+
+
 def test_audio_command_strips_video() -> None:
     tools = FFmpegTools(ffmpeg="/opt/ffmpeg", ffprobe="/opt/ffprobe", version="test")
     cmd = build_audio_command(tools, Path("/in/clip.mkv"), Path("/out/clip.part.mp3"))
@@ -457,6 +483,40 @@ def test_engine_caps_resolution_and_frame_rate(
     assert (tall_video["width"], tall_video["height"]) == (608, 1080)
     assert tall_video["avg_frame_rate"] == "30/1"
     assert tall_video["width"] % 2 == 0 and tall_video["height"] % 2 == 0
+
+
+def test_engine_scales_to_selected_max_resolution(
+    tmp_path: Path, rules: CompatibilityRules, media_factory, ffmpeg_tools: FFmpegTools
+) -> None:
+    src = tmp_path / "in"
+    clip = media_factory.video(
+        src / "clip.mp4", duration=0.4, width=1280, height=720, fps=30
+    )
+    out = tmp_path / "out"
+    scanned = collect_inputs([clip], rules, output_dir=out)
+    for item in scanned.inputs:
+        info = probe_media_file(ffmpeg_tools.ffprobe or "ffprobe", item.path)
+        item.info = info if info.readable else None
+        item.analyzed = True
+    jobs = plan_jobs(
+        scanned.inputs,
+        rules,
+        rules.default_video_compatible,
+        rules.default_audio_compatible,
+        False,
+        out,
+        compatible_video_codecs=rules.default_video_codecs_compatible,
+        compatible_audio_codecs=rules.default_audio_codecs_compatible,
+        max_resolution="480p",
+    )
+    assert jobs[0].action is Action.CONVERT_VIDEO
+    assert jobs[0].reason == "over 854x480"
+    summary = ConversionEngine(ffmpeg_tools).run(jobs)
+    assert summary.converted == 1 and summary.failed == 0
+    info = probe_json(ffmpeg_tools.ffprobe or "ffprobe", out / "clip.mp4")
+    video = [stream for stream in info["streams"] if stream["codec_type"] == "video"][0]
+    assert video["height"] == 480
+    assert video["width"] <= 854 and video["width"] % 2 == 0
 
 
 def test_engine_failure_does_not_stop_batch_and_keeps_previous_output(

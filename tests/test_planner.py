@@ -126,6 +126,7 @@ def plan(inputs, rules: CompatibilityRules, audio_only=False, out="/out", **kw):
         Path(out),
         compatible_video_codecs=kw.get("compatible_video_codecs"),
         compatible_audio_codecs=kw.get("compatible_audio_codecs"),
+        max_resolution=kw.get("max_resolution"),
     )
 
 
@@ -138,6 +139,7 @@ def verdict(item: InputFile, rules: CompatibilityRules, audio_only=False, **kw):
         kw.get("compatible_video_codecs", rules.default_video_codecs_compatible),
         kw.get("compatible_audio_codecs", rules.default_audio_codecs_compatible),
         audio_only,
+        max_resolution=kw.get("max_resolution"),
     )
 
 
@@ -246,6 +248,41 @@ def test_video_encoding_limits_trigger_conversion(rules) -> None:
             inp("/in/clip.mp4", MediaKind.VIDEO, info=media_info), rules
         )
         assert action is Action.COPY and reasons == (), reasons
+
+
+def test_max_resolution_limits_pass_through_and_mark_jobs(rules) -> None:
+    hd = inp("/in/hd.mp4", MediaKind.VIDEO, info=video_info("h264", width=1920, height=1080))
+    assert verdict(hd, rules, max_resolution="1080p") == (Action.COPY, ())
+    assert verdict(hd, rules, max_resolution="720p") == (
+        Action.CONVERT_VIDEO,
+        ("over 1280x720",),
+    )
+    assert verdict(hd, rules, max_resolution="480p") == (
+        Action.CONVERT_VIDEO,
+        ("over 854x480",),
+    )
+
+    hd720 = inp("/in/720.mp4", MediaKind.VIDEO, info=video_info("h264", width=1280, height=720))
+    assert verdict(hd720, rules, max_resolution="720p") == (Action.COPY, ())
+    assert verdict(hd720, rules, max_resolution="480p") == (
+        Action.CONVERT_VIDEO,
+        ("over 854x480",),
+    )
+
+    jobs = plan([hd], rules, max_resolution="720p")
+    assert jobs[0].action is Action.CONVERT_VIDEO
+    assert jobs[0].reason == "over 1280x720"
+    assert jobs[0].max_resolution == "720p"
+
+    # No limit removes the resolution check entirely, including for 4K files.
+    uhd = inp("/in/uhd.mp4", MediaKind.VIDEO, info=video_info("h264", width=3840, height=2160))
+    assert verdict(uhd, rules, max_resolution="none") == (Action.COPY, ())
+    no_limit_jobs = plan([uhd], rules, max_resolution="none")
+    assert no_limit_jobs[0].action is Action.COPY
+    assert no_limit_jobs[0].max_resolution == "none"
+
+    # Unknown preset values fall back to the default 1080p cap.
+    assert plan([hd], rules, max_resolution="4k")[0].action is Action.COPY
 
 
 def test_unknown_and_missing_codecs_are_converted(rules) -> None:

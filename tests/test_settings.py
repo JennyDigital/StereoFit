@@ -185,3 +185,29 @@ def test_saved_output_formats_are_restored_only_when_selected_compatible(
     defaults = preferences_from_saved({}, rules)
     assert defaults.target_video == "mp4"
     assert defaults.target_audio == "mp3"
+
+
+def test_max_resolution_defaults_round_trips_and_validates(
+    rules: CompatibilityRules, tmp_path: Path
+) -> None:
+    default = preferences_from_saved({}, rules)
+    assert default.max_resolution == "1080p"
+    assert preferences_to_saved(default, rules)["max_resolution"] == "1080p"
+
+    store = SettingsStore(tmp_path / "settings.json")
+    prefs = preferences_from_saved({}, rules)
+    prefs.max_resolution = "720p"
+    save_preferences(store, prefs, rules)
+    raw = json.loads(store.path.read_text(encoding="utf-8"))
+    assert raw["max_resolution"] == "720p"
+    assert load_preferences(store, rules).max_resolution == "720p"
+
+    # Saved values are normalised, invalid values fall back, and the choice
+    # survives a blacklist fingerprint mismatch like the other display flags.
+    assert preferences_from_saved({"max_resolution": " 480P "}, rules).max_resolution == "480p"
+    assert preferences_from_saved({"max_resolution": "No limit"}, rules).max_resolution == "none"
+    assert preferences_from_saved({"max_resolution": "none"}, rules).max_resolution == "none"
+    assert preferences_from_saved({"max_resolution": "4k"}, rules).max_resolution == "1080p"
+    assert preferences_from_saved(
+        {"blacklist_fingerprint": "old", "max_resolution": "720p"}, rules
+    ).max_resolution == "720p"

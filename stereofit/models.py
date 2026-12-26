@@ -16,6 +16,51 @@ class MediaKind(str, Enum):
     AUDIO = "audio"
 
 
+@dataclass(frozen=True)
+class ResolutionLimit:
+    """A selectable maximum output resolution preset."""
+
+    value: str
+    label: str
+    width: Optional[int]
+    height: Optional[int]
+    # True when choosing this preset adds scaling below the default 1080p cap.
+    scales: bool = False
+
+
+# The 1080p cap matches the original conversion profile.  Lower presets are
+# optional scaling limits that also make larger compatible files convert;
+# "none" disables the resolution cap entirely.
+RESOLUTION_LIMITS: Tuple[ResolutionLimit, ...] = (
+    ResolutionLimit("1080p", "1080p", 1920, 1080),
+    ResolutionLimit("720p", "720p", 1280, 720, scales=True),
+    ResolutionLimit("480p", "480p", 854, 480, scales=True),
+    ResolutionLimit("none", "No limit", None, None),
+)
+DEFAULT_MAX_RESOLUTION = RESOLUTION_LIMITS[0].value
+
+
+def find_resolution_limit(value: object) -> Optional[ResolutionLimit]:
+    """Return the matching preset by value or label, or ``None``."""
+    if value is None:
+        return RESOLUTION_LIMITS[0]
+    key = str(value).strip().lower()
+    for limit in RESOLUTION_LIMITS:
+        if key in (limit.value, limit.label.lower()):
+            return limit
+    return None
+
+
+def resolution_limit(value: Optional[str] = None) -> ResolutionLimit:
+    """Return the preset for *value*, falling back to the default 1080p cap."""
+    return find_resolution_limit(value) or RESOLUTION_LIMITS[0]
+
+
+def is_resolution_limit(value: object) -> bool:
+    """True when *value* names one of the selectable resolution presets."""
+    return isinstance(value, str) and find_resolution_limit(value) is not None
+
+
 class Action(str, Enum):
     COPY = "copy"
     CONVERT_VIDEO = "convert_video"
@@ -71,6 +116,8 @@ class Job:
     media_duration: Optional[float] = None
     # True when a compatible file already sits in the output folder.
     in_place: bool = False
+    # Maximum resolution selected when this job was planned.
+    max_resolution: str = DEFAULT_MAX_RESOLUTION
     status: JobStatus = JobStatus.PENDING
     progress: float = 0.0
     message: str = ""

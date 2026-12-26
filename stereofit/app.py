@@ -42,7 +42,17 @@ from .ffmpeg_backend import (
     FFmpegTools,
 )
 from .media import MediaInfo, probe_media_file
-from .models import Action, InputFile, Job, JobStatus, MediaKind, RunSummary
+from .models import (
+    RESOLUTION_LIMITS,
+    Action,
+    InputFile,
+    Job,
+    JobStatus,
+    MediaKind,
+    RunSummary,
+    find_resolution_limit,
+    resolution_limit,
+)
 from .planner import (
     analysis_count,
     convert_button_text,
@@ -679,6 +689,47 @@ class StereoFitApp(_AppRoot):
         self.video_format_menu = self.video_output_menu
         self.audio_format_menu = self.audio_output_menu
 
+        resolution_row = ctk.CTkFrame(format_inner, fg_color="transparent")
+        resolution_row.pack(fill="x", pady=(8, 0))
+        resolution_col = ctk.CTkFrame(resolution_row, fg_color="transparent")
+        resolution_col.pack(side="left")
+        ctk.CTkLabel(
+            resolution_col,
+            text="MAX RESOLUTION",
+            font=self.fonts.section,
+            text_color=theme.ACCENT,
+            height=12,
+            anchor="w",
+        ).pack(anchor="w")
+        current_resolution = resolution_limit(self._prefs.max_resolution).label
+        self.max_resolution_menu = FormatMenu(
+            resolution_col,
+            values=[limit.label for limit in RESOLUTION_LIMITS],
+            command=self._on_max_resolution,
+            current=current_resolution,
+            font=self.fonts.small_bold,
+            dropdown_font=self.fonts.small,
+            width=104,
+            height=30,
+            corner_radius=8,
+            fg_color=theme.SURFACE_3,
+            hover_color=theme.BORDER_HOVER,
+            text_color=theme.TEXT,
+            text_color_disabled=theme.DIM,
+        )
+        self.max_resolution_menu.pack(anchor="w", pady=(2, 0))
+        self.resolution_menu = self.max_resolution_menu
+        self.resolution_warning = ctk.CTkLabel(
+            format_inner,
+            text="",
+            font=self.fonts.small,
+            text_color=theme.AMBER,
+            anchor="w",
+            justify="left",
+            wraplength=390,
+        )
+        self._update_resolution_warning()
+
         body = ctk.CTkFrame(wrap, fg_color="transparent")
         body.grid(row=3, column=0, sticky="nsew")
         body.grid_rowconfigure(0, weight=1)
@@ -995,6 +1046,7 @@ class StereoFitApp(_AppRoot):
             compatible_audio_codecs=self._prefs.compatible_audio_codecs,
             target_video=self._target_for(MediaKind.VIDEO),
             target_audio=self._target_for(MediaKind.AUDIO),
+            max_resolution=self._prefs.max_resolution,
         )
         self._job_by_id = {job.id: job for job in self._jobs}
         self._rebuild_rows()
@@ -1975,8 +2027,26 @@ class StereoFitApp(_AppRoot):
             self.audio_only_hint.configure(
                 text=f"Strip the video track and save audio as {audio_target.upper()}"
             )
+            self.max_resolution_menu.set(
+                resolution_limit(self._prefs.max_resolution).label
+            )
+            self._update_resolution_warning()
         except Exception:
             pass
+
+    def _update_resolution_warning(self) -> None:
+        limit = resolution_limit(self._prefs.max_resolution)
+        if limit.scales:
+            self.resolution_warning.configure(
+                text=(
+                    f"Scaling to {limit.label} can cause playback issues on some "
+                    "stereos. Test a converted file before running a large batch."
+                )
+            )
+            if not self.resolution_warning.winfo_manager():
+                self.resolution_warning.pack(fill="x", pady=(6, 0))
+        else:
+            self.resolution_warning.pack_forget()
 
     def _normalise_output_targets(self) -> None:
         """Keep each selected target inside its ticked compatible formats."""
@@ -1999,6 +2069,44 @@ class StereoFitApp(_AppRoot):
     def set_output_format(self, kind: MediaKind, value: str) -> None:
         """Programmatic output format selection (same path as the menus)."""
         self._set_output_target(kind, value)
+
+    def _on_max_resolution(self, value: str) -> None:
+        self._set_max_resolution(value)
+
+    def set_max_resolution(self, value: str) -> None:
+        """Programmatic maximum-resolution selection (same path as the menu)."""
+        self._set_max_resolution(value)
+
+    def _set_max_resolution(self, value: str) -> None:
+        if self._busy:
+            self._sync_output_format_controls()
+            return
+        selected = find_resolution_limit(value)
+        if selected is None:
+            self._sync_output_format_controls()
+            self._set_status(
+                f"{value} is not a supported maximum resolution.", theme.AMBER
+            )
+            return
+        current = resolution_limit(self._prefs.max_resolution).value
+        if selected.value == current:
+            self._sync_output_format_controls()
+            return
+        self._prefs.max_resolution = selected.value
+        self._sync_output_format_controls()
+        self._refresh_plan(reset_status=True)
+        if self._save_prefs():
+            limit = selected
+            if limit.scales:
+                self._set_status(
+                    f"Maximum resolution set to {limit.label}. Scaling can cause "
+                    "playback issues on some stereos.",
+                    theme.AMBER,
+                )
+            else:
+                self._set_status(
+                    f"Maximum resolution set to {limit.label}.", theme.TEXT_SOFT
+                )
 
     def _set_output_target(self, kind: MediaKind, value: str) -> None:
         if self._busy:
@@ -2159,6 +2267,7 @@ class StereoFitApp(_AppRoot):
         self.audio_check.configure(state=state)
         self.video_output_menu.configure(state=state)
         self.audio_output_menu.configure(state=state)
+        self.max_resolution_menu.configure(state=state)
         self._set_blacklist_menu_state(state)
         locked = self._current_locked_ids()
         for item_id, checkbox in self._compat_checks.items():

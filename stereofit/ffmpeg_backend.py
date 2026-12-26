@@ -13,18 +13,30 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, List, Optional, Sequence
 
-from .models import Action, Job, JobStatus, RunSummary
+from .models import Action, Job, JobStatus, RunSummary, resolution_limit
 
 # Conservative MP4 profile for car head units: H.264 Baseline, up to 1080p at
 # 30 fps, 4:2:0 colour, AAC-LC stereo and the index at the start of the file.
-MAX_WIDTH = 1920
-MAX_HEIGHT = 1080
+DEFAULT_LIMIT = resolution_limit()
+MAX_WIDTH = DEFAULT_LIMIT.width
+MAX_HEIGHT = DEFAULT_LIMIT.height
 MAX_FPS = 30
-VIDEO_FILTER = (
-    f"scale=w='min({MAX_WIDTH},iw)':h='min({MAX_HEIGHT},ih)'"
-    ":force_original_aspect_ratio=decrease:force_divisible_by=2,"
-    f"fps={MAX_FPS}"
-)
+
+
+def video_filter(max_resolution: Optional[str] = None) -> str:
+    """FFmpeg scale/fps filter for the selected maximum resolution."""
+    limit = resolution_limit(max_resolution)
+    if limit.width is None or limit.height is None:
+        # No limit: keep the source dimensions and only normalise frame rate.
+        return f"fps={MAX_FPS}"
+    return (
+        f"scale=w='min({limit.width},iw)':h='min({limit.height},ih)'"
+        ":force_original_aspect_ratio=decrease:force_divisible_by=2,"
+        f"fps={MAX_FPS}"
+    )
+
+
+VIDEO_FILTER = video_filter()
 AUDIO_BITRATE = "192k"
 VIDEO_AUDIO_BITRATE = "160k"
 COPY_CHUNK_SIZE = 1024 * 1024
@@ -126,7 +138,7 @@ def _output_extension(path: Path) -> str:
     return path.suffix.lower().lstrip(".")
 
 
-def _video_encoder_args(ext: str) -> List[str]:
+def _video_encoder_args(ext: str, scale_filter: str = VIDEO_FILTER) -> List[str]:
     """FFmpeg output options for *ext* after the input mappings.
 
     The default (MP4) profile is the conservative H.264 Baseline + AAC one.
@@ -158,18 +170,18 @@ def _video_encoder_args(ext: str) -> List[str]:
         "48000",
     ]
     if ext in ("mp4", "mov", "m4v"):
-        args = ["-vf", VIDEO_FILTER] + h264 + aac + ["-movflags", "+faststart"]
+        args = ["-vf", scale_filter] + h264 + aac + ["-movflags", "+faststart"]
         if ext == "m4v":
             args += ["-f", "mp4"]
         return args + ["-max_muxing_queue_size", "2048"]
     if ext in ("mkv", "ts", "mts", "m2ts", "flv", "3gp", "3g2", "f4v"):
-        args = ["-vf", VIDEO_FILTER] + h264 + aac
+        args = ["-vf", scale_filter] + h264 + aac
         if ext == "f4v":
             args += ["-f", "mp4"]
         return args + ["-max_muxing_queue_size", "2048"]
     if ext == "avi":
         return (
-            ["-vf", VIDEO_FILTER]
+            ["-vf", scale_filter]
             + h264
             + [
                 "-c:a",
@@ -187,7 +199,7 @@ def _video_encoder_args(ext: str) -> List[str]:
     if ext in ("wmv", "asf"):
         return [
             "-vf",
-            VIDEO_FILTER,
+            scale_filter,
             "-c:v",
             "wmv2",
             "-b:v",
@@ -204,7 +216,7 @@ def _video_encoder_args(ext: str) -> List[str]:
     if ext == "webm":
         return [
             "-vf",
-            VIDEO_FILTER,
+            scale_filter,
             "-c:v",
             "libvpx-vp9",
             "-b:v",
@@ -225,7 +237,7 @@ def _video_encoder_args(ext: str) -> List[str]:
     if ext == "ogv":
         return [
             "-vf",
-            VIDEO_FILTER,
+            scale_filter,
             "-c:v",
             "libtheora",
             "-q:v",
@@ -242,7 +254,7 @@ def _video_encoder_args(ext: str) -> List[str]:
     if ext in ("mpg", "mpeg", "mpe"):
         return [
             "-vf",
-            VIDEO_FILTER,
+            scale_filter,
             "-c:v",
             "mpeg2video",
             "-q:v",
@@ -259,7 +271,7 @@ def _video_encoder_args(ext: str) -> List[str]:
     if ext == "m2v":
         return [
             "-vf",
-            VIDEO_FILTER,
+            scale_filter,
             "-c:v",
             "mpeg2video",
             "-q:v",
@@ -269,7 +281,7 @@ def _video_encoder_args(ext: str) -> List[str]:
     if ext == "vob":
         return [
             "-vf",
-            VIDEO_FILTER,
+            scale_filter,
             "-c:v",
             "mpeg2video",
             "-q:v",
@@ -286,7 +298,7 @@ def _video_encoder_args(ext: str) -> List[str]:
     if ext == "mxf":
         return [
             "-vf",
-            VIDEO_FILTER,
+            scale_filter,
             "-c:v",
             "mpeg2video",
             "-q:v",
@@ -300,16 +312,23 @@ def _video_encoder_args(ext: str) -> List[str]:
             "-f",
             "mxf",
         ]
-    return ["-vf", VIDEO_FILTER] + h264 + aac + ["-max_muxing_queue_size", "2048"]
+    return ["-vf", scale_filter] + h264 + aac + ["-max_muxing_queue_size", "2048"]
 
 
-def build_video_command(tools: FFmpegTools, source: Path, destination: Path) -> List[str]:
+def build_video_command(
+    tools: FFmpegTools,
+    source: Path,
+    destination: Path,
+    *,
+    max_resolution: Optional[str] = None,
+) -> List[str]:
     """Command that transcodes *source* to the destination container.
 
     The destination extension picks the output profile; MP4 remains the
     conservative H.264 Baseline + AAC target.  Non-blacklisted destination
     formats such as MKV or MOV use the same H.264/AAC encodings where the
-    container supports them.
+    container supports them.  *max_resolution* selects one of the
+    :data:`stereofit.models.RESOLUTION_LIMITS` presets (1080p by default).
     """
     ext = _output_extension(destination)
     return [
@@ -334,7 +353,7 @@ def build_video_command(tools: FFmpegTools, source: Path, destination: Path) -> 
         "-1",
         "-map_chapters",
         "-1",
-    ] + _video_encoder_args(ext) + [str(destination)]
+    ] + _video_encoder_args(ext, video_filter(max_resolution)) + [str(destination)]
 
 
 def _audio_encoder_args(ext: str) -> List[str]:
@@ -665,7 +684,16 @@ class ConversionEngine:
                     if job.action is Action.COPY:
                         self._run_copy(job, emit, summary)
                     elif job.action is Action.CONVERT_VIDEO:
-                        self._run_ffmpeg_job(job, emit, build_video_command)
+                        self._run_ffmpeg_job(
+                            job,
+                            emit,
+                            lambda tools, source, destination, job=job: build_video_command(
+                                tools,
+                                source,
+                                destination,
+                                max_resolution=job.max_resolution,
+                            ),
+                        )
                         summary.converted += 1
                         emit(
                             job.id,

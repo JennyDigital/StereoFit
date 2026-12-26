@@ -94,7 +94,7 @@ class FormatMenu(ctk.CTkButton):
         **kwargs,
     ) -> None:
         self._values = [str(value) for value in values]
-        self._command = command
+        self._select_command = command
         self._current = str(current)
         self._menu = tk.Menu(
             master,
@@ -137,8 +137,8 @@ class FormatMenu(ctk.CTkButton):
             return
         self._current = value
         super().configure(text=value)
-        if self._command is not None:
-            self._command(value)
+        if self._select_command is not None:
+            self._select_command(value)
 
     def _open_menu(self, *_args) -> None:
         if self.cget("state") == "disabled" or not self._values:
@@ -1354,7 +1354,8 @@ HELP_TOPICS: Tuple[Tuple[str, Tuple[Tuple[str, Tuple[str, ...]], ...]], ...] = (
                     "AAC, AC-3, FLAC, ...).",
                     "A file is copied unchanged only when its container and its primary "
                     "video and audio encodings are ticked and it fits the pass-through "
-                    "limits: up to 1920x1080, 30 fps, 8-bit 4:2:0 video and stereo audio "
+                    "limits: at most the selected MAX RESOLUTION (1920x1080 by "
+                    "default, or none), 30 fps, 8-bit 4:2:0 video and stereo audio "
                     "up to 48 kHz.",
                     "Use the Video/Audio and Containers/Encodings selectors to tick "
                     "what your stereo plays. Unticked containers and encodings are "
@@ -1385,6 +1386,22 @@ HELP_TOPICS: Tuple[Tuple[str, Tuple[Tuple[str, Tuple[str, ...]], ...]], ...] = (
                     "the corresponding output format list.",
                     "Output files are placed flat in the output folder. Name collisions "
                     "get a suffix such as name (1).mp4 so nothing is overwritten.",
+                ),
+            ),
+            (
+                "Maximum resolution",
+                (
+                    "The MAX RESOLUTION menu under OUTPUT FORMAT caps converted and "
+                    "passed-through video at 1080p (the default), 720p or 480p. No "
+                    "limit disables the resolution check and keeps source dimensions "
+                    "when converting. Files above a chosen limit are converted and "
+                    "scaled down with their aspect ratio preserved; smaller videos are "
+                    "never upscaled.",
+                    "Choosing 720p or 480p forces larger compatible videos to be "
+                    "re-encoded and scaled. Scaling can cause playback issues on some "
+                    "stereos, so test a converted file before running a large batch. "
+                    "A warning stays visible in the Output files card while a lower "
+                    "limit is selected.",
                 ),
             ),
             (
@@ -1438,8 +1455,8 @@ HELP_TOPICS: Tuple[Tuple[str, Tuple[Tuple[str, Tuple[str, ...]], ...]], ...] = (
                     "writes them to a new JSON file and makes that file the current "
                     "blacklist. Load validates and loads another blacklist JSON file.",
                     "Loading a blacklist restores the compatibility ticks and output "
-                    "formats saved in that file while keeping the output folder and "
-                    "Audio only preference.",
+                    "formats saved in that file while keeping the output folder, "
+                    "maximum resolution and Audio only preference.",
                 ),
             ),
             (
@@ -1490,10 +1507,11 @@ HELP_TOPICS: Tuple[Tuple[str, Tuple[Tuple[str, Tuple[str, ...]], ...]], ...] = (
             (
                 "Saved settings",
                 (
-                    "Compatibility ticks, output formats, Audio only and the output "
-                    "folder are saved per user. Saved ticks apply only while the "
-                    "blacklist fingerprint matches, so loading another blacklist starts "
-                    "from the ticks and output formats saved in that file.",
+                    "Compatibility ticks, output formats, maximum resolution, Audio "
+                    "only and the output folder are saved per user. Saved ticks apply "
+                    "only while the blacklist fingerprint matches, so loading another "
+                    "blacklist starts from the ticks and output formats saved in that "
+                    "file.",
                 ),
             ),
         ),

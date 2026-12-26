@@ -78,7 +78,9 @@ welcome.
   that spec's `ffprobe_names`; add a new `CodecSpec` (and blacklist entry) for
   a genuinely new family, plus tests in `test_media.py` and
   `test_compatibility.py`.
-- Pass-through safety limits (resolution, frame rate, 8-bit 4:2:0, channels,
+- Selectable maximum-resolution presets live in `stereofit/models.py`
+  (`RESOLUTION_LIMITS`) and feed both the planner and FFmpeg scale filter.
+- The other pass-through safety limits (frame rate, 8-bit 4:2:0, channels,
   sample rate) live at the top of `stereofit/planner.py` and must stay in sync
   with the conversion profile.
 - Conversion profiles are constants and command builders in
