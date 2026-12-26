@@ -304,8 +304,9 @@ and source information for the FFmpeg build.
    highlight it and open **File details** with its container, overall bitrate,
    duration, size and each stream's encoding and bitrate. The output pane on
    the right lists every planned filename. Each input row has a small red `×`
-   on the right to remove that file if it was added by mistake; **Clear** empties
-   the whole queue.
+   on the right to remove that file if it was added by mistake; **Remove kept**
+   removes every `KEEP` file from the queue so only files to convert remain, and
+   **Clear** empties the whole queue.
 3. **Adjust compatibility** — the **Compatibility** card has two selectors.
    The top one chooses **Video** or **Audio**; the second chooses **Containers**
    (extension-level formats such as MP4, MKV, FLAC) or **Encodings** (the

@@ -1337,6 +1337,7 @@ HELP_TOPICS: Tuple[Tuple[str, Tuple[Tuple[str, Tuple[str, ...]], ...]], ...] = (
                     "bitrate, duration, size and every video, audio, subtitle, data or "
                     "attachment track.",
                     "Use the small red cross on a row to remove one unintended file, "
+                    "Remove kept to drop files that will only be copied unchanged, "
                     "or Clear to empty the whole input list.",
                 ),
             ),

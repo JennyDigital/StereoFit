@@ -601,6 +601,66 @@ def test_ticks_reset_audio_only_remove_and_clear_wiring(app_factory, tmp_path: P
     assert app.output_empty.grid_info() and not app.output_scroll.grid_info()
 
 
+def test_remove_kept_button_drops_only_copy_rows(app_factory, tmp_path: Path) -> None:
+    app = app_factory(tools=fake_tools_available())
+    out = tmp_path / "out"
+    app._prefs.output_dir = out
+    app._refresh_plan()
+    folder = tmp_path / "Media"
+    for name in ("clip one.mkv", "clip.mp4", "song.flac", "tune.mp3", "voice.wav"):
+        touch(folder / name)
+    app.add_paths([folder])
+    app.update()
+    wait_analyzed(app)
+
+    assert app.remove_kept_button.cget("text") == "Remove kept"
+    assert app.remove_kept_button.cget("state") == "normal"
+    assert [row.action_text for row in app._input_rows] == [
+        "CONVERT",
+        "KEEP",
+        "CONVERT",
+        "KEEP",
+        "KEEP",
+    ]
+
+    app.remove_kept_button.invoke()
+    app.update()
+
+    assert [job.input_name for job in app._jobs] == ["clip one.mkv", "song.flac"]
+    assert [job.action for job in app._jobs] == [
+        Action.CONVERT_VIDEO,
+        Action.CONVERT_AUDIO,
+    ]
+    assert [item.path.name for item in app._inputs] == ["clip one.mkv", "song.flac"]
+    assert [row.action_text for row in app._input_rows] == ["CONVERT", "CONVERT"]
+    assert [row.name_text for row in app._output_rows.values()] == [
+        "clip one.mp4",
+        "song.mp3",
+    ]
+    assert app.convert_button.cget("text") == "Convert 2 files"
+    assert app.remove_kept_button.cget("state") == "disabled"
+    assert "Removed 3 kept files." in app.status_label.cget("text")
+
+    # Clicking again with nothing kept left is a no-op.
+    app._remove_kept_inputs()
+    app.update()
+    assert len(app._jobs) == 2
+
+    # Kept files can also be dropped while a details window is open.
+    app._show_details(1)
+    app.update()
+    assert app._details_window is not None
+    app._compat_checks["mkv"].toggle()
+    app.update()
+    assert [row.action_text for row in app._input_rows] == ["KEEP", "CONVERT"]
+    assert app.remove_kept_button.cget("state") == "normal"
+    app.remove_kept_button.invoke()
+    app.update()
+    assert app._details_window is None
+    assert [job.input_name for job in app._jobs] == ["song.flac"]
+    assert "Removed 1 kept file." in app.status_label.cget("text")
+
+
 def test_rows_update_in_place_instead_of_being_rebuilt(app_factory, tmp_path: Path) -> None:
     app = app_factory(tools=fake_tools_available())
     app._prefs.output_dir = tmp_path / "out"

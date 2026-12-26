@@ -501,6 +501,10 @@ class StereoFitApp(_AppRoot):
             top, "Clear", self._clear_inputs, width=58, ghost=True
         )
         self.clear_button.pack(side="right")
+        self.remove_kept_button = self._small_button(
+            top, "Remove kept", self._remove_kept_inputs, width=94, ghost=True
+        )
+        self.remove_kept_button.pack(side="right", padx=(0, 6))
 
         ctk.CTkLabel(
             wrap,
@@ -1182,6 +1186,12 @@ class StereoFitApp(_AppRoot):
             state="normal" if enabled else "disabled",
             text_color=theme.MUTED if enabled else theme.DIM,
         )
+        has_kept = any(job.action is Action.COPY for job in self._jobs)
+        remove_enabled = not self._busy and has_kept
+        self.remove_kept_button.configure(
+            state="normal" if remove_enabled else "disabled",
+            text_color=theme.MUTED if remove_enabled else theme.DIM,
+        )
 
     def _set_status(self, text: str, color: str) -> None:
         self.status_label.configure(text=text, text_color=color)
@@ -1744,6 +1754,26 @@ class StereoFitApp(_AppRoot):
             removed = self._inputs.pop(index)
             self._refresh_plan(reset_status=True)
             self._set_status(f"Removed {removed.path.name}.", theme.TEXT_SOFT)
+
+    def _remove_kept_inputs(self) -> None:
+        """Drop files whose planned action is to be copied unchanged."""
+        if self._busy:
+            return
+        kept_ids = {job.id for job in self._jobs if job.action is Action.COPY}
+        if not kept_ids:
+            return
+        self._dismiss_details()
+        self._inputs = [
+            item
+            for index, item in enumerate(self._inputs, start=1)
+            if index not in kept_ids
+        ]
+        count = len(kept_ids)
+        self._refresh_plan(reset_status=True)
+        self._set_status(
+            f"Removed {count} kept file{'s' if count != 1 else ''}.",
+            theme.TEXT_SOFT,
+        )
 
     def _clear_inputs(self) -> None:
         if self._busy or not self._inputs:
